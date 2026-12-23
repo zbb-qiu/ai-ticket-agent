@@ -1,26 +1,48 @@
-# AI 数字员工工单系统（v2.0 企业级）
+# AI 数字员工工单系统（v3.1 企业级）
 
-> 面向企业 IT 运维场景的智能工单平台：**四角色 RBAC + 处理组数据隔离 + 工单全生命周期 + SLA 双保险 + RAG 数字员工 + AI 工单面板 + 统计看板**。
+> 面向企业 IT 运维场景的智能工单平台：**四角色 RBAC + 处理组数据隔离 + 工单全生命周期 + SLA 双保险 + RAG 数字员工 + ITIL 闭环（问题 / 变更 / 审批 / CMDB / 服务目录）+ 自动化规则引擎 + 值班技能智能派单 + 关联合并 + 告警接入 + 知识审核 + CSAT**。
 > 后端 Spring Boot 3.5 + MyBatis-Plus + MySQL + Redis + RocketMQ + MinIO，AI 服务 Python FastAPI + LangGraph + DeepSeek + Qdrant，前端 Vue 3 + Ant Design Vue 4 + ant-design-x-vue + ECharts，Docker Compose 一条命令启动全栈。
 
 ![工作台](docs/screenshots/02-dashboard-admin.png)
 
 ---
 
-## 一、核心特性（v2.0）
+## 一、核心特性（v3.1）
+
+### 1.1 工单与平台底座（v2.0）
 
 | 能力 | 说明 |
 |---|---|
-| 四角色权限模型 | 系统管理员 / 服务台主管 / 工程师 / 普通员工，23 个权限点（`PermCatalog` 幂等种子），JWT 携带 `perms` 与 `deptId`，接口 `@PreAuthorize` + 数据范围 `mine/group/all/pool` 双层校验 |
+| 四角色权限模型 | 系统管理员 / 服务台主管 / 工程师 / 普通员工，**45 个权限点**（`PermCatalog` 幂等种子），JWT 携带 `perms` 与 `deptId`，接口 `@PreAuthorize` + 数据范围 `mine/group/all/pool` 双层校验 |
 | 处理组与抢单池 | 工单按处理组流转，工程师只能抢本组或未分组工单；Redis 分布式锁预占 + RocketMQ 异步落库 + 幂等兜底 |
 | 工单全生命周期 | 待处理 → 处理中 → 待验收 → 已解决 → 已关闭；支持指派、转派、抢单、驳回、重开（7 天、计数）、关闭/取消、1~5 星评价 |
 | 协作能力 | 公开回复 / 内部备注（仅内部可见、不通知报单人）、@提及通知、附件上传下载（MinIO）、处理时间线、操作审计 |
 | SLA 双保险 | `ticket_sla_policy` 按优先级匹配；RocketMQ 延时消息分级预警/超时 + `@Scheduled` 60s 兜底扫描；待验收超 3 天自动验收；条件更新保证幂等 |
 | 通知中心 | `notification` 表 + 通用 `SseHub` SSE 实时推送，断线 5s 重连，铃铛未读数与通知列表 |
-| AI 产品化 | 会话持久化（`chat_session`/`chat_message`）、SSE 流式回答落库、引用来源展示、赞踩反馈；工单 AI 面板（处理建议 / 相似工单 / 摘要 / 回复草稿）；知识库管理（上传/启停/重索引/检索测试）；AI 调用日志 |
-| 统计看板 | 5 个聚合接口（概览/趋势/分类/优先级/工程师负载）+ 60s 进程内缓存，写操作后主动失效；ECharts 可视化 |
-| 全局搜索 | 顶栏按标题前缀搜工单 + 知识库文档名 |
-| 工程化 | springdoc OpenAPI（`/swagger-ui.html`）、Actuator、单元测试、GitHub Actions CI、Docker Compose 全栈、Nginx 反向代理（SSE 关闭缓冲） |
+| AI 产品化 | 会话持久化、SSE 流式回答落库、引用来源展示、赞踩反馈；工单 AI 面板（处理建议 / 相似工单 / 摘要 / 回复草稿）；知识库管理；AI 调用日志 |
+| 统计看板 | 概览 / 趋势 / 分类 / 优先级 / 工程师负载聚合接口 + 60s 进程内缓存，写操作后主动失效 |
+| 工程化 | springdoc OpenAPI、Actuator、单元测试、GitHub Actions CI、Docker Compose 全栈、Nginx 反向代理（SSE 关闭缓冲） |
+
+### 1.2 业务扩展（v3.0 四件套）
+
+| 能力 | 说明 |
+|---|---|
+| 问题管理 | `problem` / `problem_ticket`：新建 → 分析中 → 已解决 → 已关闭；记录根因、规避措施、已知错误，关联多张工单，支持一键沉淀为知识库草稿（`sourceType=PROBLEM`） |
+| 轻量审批引擎 | 模板 / 节点 / 实例 / 任务 / 留痕五表；节点串行，审批人支持 `ROLE` / `USER` / `LEADER` 三种解析方式；`ApprovalCallback` SPI（`onApproved` / `onRejected` / `onWithdrawn`）供业务方接入；条件更新防并发重复审批 |
+| 变更管理 | 草稿 → 待审批 → 已批准 → 实施中 → 已完成（含已驳回 / 已取消）；普通 / 标准变更须绑定 ≥ 2 节点审批模板，审批结果通过回调自动流转状态；关联受影响 CI |
+| CMDB 配置项 | `ci_item` / `ci_relation` / `ci_link`；ciType 白名单（SERVER/NETWORK/APP/DB/ENDPOINT/OTHER），关系类型 0~3；建关系 BFS 成环检测（40006）；影响分析返回下游节点、未关闭工单与在途变更；被引用配置项禁止删除（40904） |
+| 服务目录 | `service_catalog` 维护动态表单（字段类型白名单 text/textarea/select/radio/number/date，≤20 字段）；前端「服务目录」卡片选择 → 动态表单提单 → 后端按 schema 校验必填/选项/数字并自动生成标题、带入默认优先级与处理组 |
+
+### 1.3 平台能力增强（v3.1）
+
+| 能力 | 说明 |
+|---|---|
+| 自动化规则引擎 | `automation_rule` / `automation_log`；触发器 `TICKET_CREATED / TICKET_SLA_WARNING / TICKET_RESOLVED / TICKET_CLOSED`；条件字段与操作符白名单（eq/ne/in/contains/gte/lte）；动作白名单 ASSIGN_GROUP / ASSIGN_USER / SET_PRIORITY / SET_CATEGORY / NOTIFY / ADD_COMMENT / AUTO_ASSIGN；`uk_auto_log(rule_id,ticket_id,trigger_event)` 唯一键幂等；单动作异常记失败日志不阻塞主流程；动作不再派发事件防递归；支持试运行（只判条件不落日志） |
+| 值班与技能路由 | `user_skill` / `oncall_schedule` / `category_skill`；智能派单按「处理组启用工程师 → 分类技能过滤 → 当日值班人优先 → 在途工单数升序 / 技能等级降序」选人；排班时间重叠校验（40905）；技能等级 1~3，覆盖式保存 |
+| 工单关联合并 | `ticket_relation`（0 关联 / 1 重复 / 2 被阻塞）+ 子任务 `parent_id` + 合并 `merge_into_id`；子任务继承父单报单人与处理组，父单展示子任务进度；合并源单置为已关闭并锁定后续流转（40001），自动写操作记录与公开评论 |
+| 告警 Webhook 接入 | `POST /api/webhooks/alerts`（`X-Webhook-Token` 校验）；`alert_key = alertname|instance` 去重：firing 且同键未关闭则追加评论，否则按 severity 建单（`source=ALERT`）；resolved 追加恢复评论；单次最多 20 条，返回 `{created, commented, skipped}` |
+| 知识审核 | `kb_document` 增加审核字段；手工上传默认已发布，工单/问题沉淀为待审核草稿；`GET /api/kb/drafts`、`POST /api/kb/documents/{id}/approve`（写向量后发布）、`/reject`；未审核通过禁止启用与重索引 |
+| CSAT 与 CSV 导出 | `GET /api/stats/csat` 返回平均分、好评率、5 档分布与按处理组/工程师分组；`GET /api/stats/export/tickets` 导出 UTF-8 BOM CSV（最多 5000 行，超出 40000） |
 
 ---
 
@@ -48,9 +70,10 @@ flowchart LR
     A --> Q[(Qdrant 向量库)]
     A -->|DeepSeek / Embedding| D[阿里云百炼]
     MQ -->|分类/抢单/SLA 延时消息| B
+    W[监控系统 / 告警源] -->|POST /api/webhooks/alerts| B
 ```
 
-更完整的架构图、ER 图、状态机与核心时序图见 [`docs/architecture.md`](docs/architecture.md)。
+后端在 v3 新增模块包：`problem` / `approval` / `change` / `cmdb` / `catalog` / `automation` / `oncall` / `webhook`。更完整的架构图、ER 图、状态机与核心时序图见 [`docs/architecture.md`](docs/architecture.md)。
 
 ---
 
@@ -65,15 +88,15 @@ flowchart LR
 
 ```bash
 cd deploy
-cp .env.example .env          # 可选：填入 DEEPSEEK_API_KEY / EMBEDDING_API_KEY
+cp .env.example .env          # 可选：填入 DEEPSEEK_API_KEY / EMBEDDING_API_KEY / WEBHOOK_TOKEN
 docker compose up -d --build  # 首次会构建 backend / agent / frontend 镜像并拉取中间件
 docker compose ps             # 等待 ticket-backend / ticket-agent 变为 running
 ```
 
 首次启动说明：
 
-- MySQL 数据卷为空时自动执行 `deploy/init.sql`（v1 基础表）与 `deploy/migration_v2.sql`（v2 增量，幂等）；
-- 后端启动时 `DataInitializer` 幂等写入处理组、角色权限点、默认 SLA 策略与 4 个演示账号，并补齐存量用户 `dept_id/enabled`；
+- MySQL 数据卷为空时按 `deploy/init.sql`（v1 基础表）→ `deploy/migration_v2.sql`（v2 增量）→ `deploy/migration_v3.sql`（v3 增量）顺序初始化，均为幂等脚本；
+- 后端启动时 `DataInitializer` 幂等写入处理组、45 个权限点、默认 SLA 策略、审批模板、分类技能映射与 4 个演示账号，并补齐存量用户 `dept_id/enabled`；
 - 后端镜像内 Maven 使用阿里云镜像（`backend/docker-maven-settings.xml`），本机实测全量构建约 2 分钟；首次 `docker compose up` 还需拉取中间件镜像；
 - Nginx 已对 `/api` 关闭代理缓冲（`proxy_buffering off`），AI 对话的 SSE 流式输出可直接透传。
 
@@ -90,10 +113,12 @@ docker compose ps             # 等待 ticket-backend / ticket-agent 变为 runn
 
 ### 4.4 已有数据卷升级
 
-若本机已运行过 v1（数据卷已存在，`init.sql` 不会重复执行），手动执行一次增量迁移：
+若本机已运行过 v1/v2（数据卷已存在，`init.sql` 不会重复执行），手动执行增量迁移（按版本顺序，幂等可重复执行）：
 
 ```bash
 docker exec -i ticket-mysql mysql -uroot -pticket123 ticket_agent < deploy/migration_v2.sql
+docker exec -i ticket-mysql mysql -uroot -pticket123 ticket_agent < deploy/migration_v3.sql
+docker compose up -d --build backend frontend
 ```
 
 ### 4.5 本地开发（不使用容器跑应用）
@@ -120,41 +145,49 @@ cd frontend && npm install && npm run dev
 
 | 账号 | 密码 | 角色 | 权限点数 | 能做什么 |
 |---|---|---|---|---|
-| `admin` | `admin123` | 系统管理员 | 23 | 全部功能：用户/处理组/角色权限/SLA 策略/审计日志/AI 日志/知识库/统计 |
-| `supervisor` | `supervisor123` | 服务台主管 | 19 | 查看全部工单、指派/转派/解决/关闭/重开、内部备注、知识库管理、统计看板、SLA 与审计 |
-| `engineer` | `engineer123` | 工程师 | 10 | 抢单池抢单、处理本组工单、提交解决、公开回复/内部备注、AI 助手与知识库查看 |
-| `employee` | `employee123` | 普通员工 | 9 | 创建工单、查看自己的工单、验收通过/驳回、重开/关闭、评价、AI 助手、知识库查看 |
+| `admin` | `admin123` | 系统管理员 | 45 | 全部功能：用户/处理组/角色权限/SLA 策略/审计日志/AI 日志/知识库/统计 + 问题/变更/审批模板/CMDB/服务目录/自动化/排班 |
+| `supervisor` | `supervisor123` | 服务台主管 | 36 | 全部工单、问题与变更管理、审批、CMDB 管理、排班与知识审核、统计导出、审计 |
+| `engineer` | `engineer123` | 工程师 | 22 | 抢单、处理本组工单、问题处理、变更实施、审批中心、CMDB 查看、服务目录提单、值班查看 |
+| `employee` | `employee123` | 普通员工 | 10 | 服务目录提单、查看/验收/重开/关闭自己的工单、评价、AI 助手、审批中心查看 |
 
 关键操作权限矩阵：
 
 | 操作 | admin | supervisor | engineer | employee |
 |---|---|---|---|---|
-| 创建工单 | ✅ | ✅ | ✅ | ✅ |
+| 创建工单 / 服务目录提单 | ✅ | ✅ | ✅ | ✅ |
 | 查看全部 / 本组 / 仅相关 | 全部 | 全部 | 本组 | 仅相关 |
-| 抢单 | ❌（非工程师） | ❌ | ✅（本组/未分组） | ❌ |
+| 抢单 / 智能派单 | ❌ / ✅ | ❌ / ✅ | ✅ / ❌ | ❌ |
 | 指派 / 转派 | ✅ | ✅ | ❌ | ❌ |
 | 提交解决 | ✅ | ✅ | ✅（处理人） | ❌ |
 | 验收 / 驳回 | ✅ | ✅（管理员可代办） | ❌ | ✅（报单人） |
 | 关闭 / 重开 / 评价 | ✅ | ✅ | ❌ | ✅（报单人） |
-| 内部备注 | ✅ | ✅ | ✅ | ❌ |
-| 用户 / 角色 / SLA 管理 | ✅ | ❌ | ❌ | ❌ |
+| 内部备注 / 关联子任务合并 | ✅ | ✅ | ✅ | ❌ |
+| 问题单 | 全部 | 全部 | 查看/新建/处理 | ❌ |
+| 变更单 | 全部 | 全部（含审批） | 查看/提交/实施 | ❌ |
+| 审批中心 | 全部 + 模板管理 | 待我审批/我发起 | 待我审批/我发起 | 仅我发起 |
+| CMDB / 服务目录 | 管理 | 查看 + CMDB 管理 | 查看 | 查看（提单） |
+| 自动化规则 / 排班技能 | 管理 | 规则查看 / 排班管理 | 排班查看 | ❌ |
+| 知识审核 | ✅ | ✅ | ❌ | ❌ |
 | 统计 / 审计 / AI 日志 | ✅ | 统计+审计 | ❌ | ❌ |
 
 > 安全边界：前端按钮/菜单按权限点渲染仅用于体验，所有动作接口均由后端 `@PreAuthorize` 与数据权限校验兜底，越权返回业务码 `40300`。
 
 ---
 
-## 六、演示路径（5 分钟）
+## 六、演示路径（8 分钟）
 
-1. **员工提单**：`employee` 登录 → 工作台「新建工单」→ 填写 VPN 故障 → 提交；AI 异步完成分类、摘要与处理组推荐（详情页可见置信度与推荐组）。
-2. **工程师抢单**：`engineer` 登录 → 抢单池 → 抢单 → 工单进入处理中，报单人收到站内通知（SSE 实时推送）。
-3. **协作与 AI 面板**：工程师进入详情 → 右侧点击「处理建议 / 相似工单 / 生成摘要 / 回复草稿」→ 填入回复框发送；可加内部备注（橙色标记，仅内部可见）。
-4. **提交解决与验收**：工程师「提交解决」→ `employee` 登录 → 详情页「验收通过」→ 评价 5 星 → 「关闭工单」→ 需要时「重开」。
-5. **主管派单**：`employee` 再提一单 → `supervisor` 在详情页「指派」给工程师，或工单中心勾选多条批量指派。
-6. **管理后台**：`admin` 登录 → 管理后台查看用户/处理组/角色权限/SLA 策略/审计日志/AI 调用日志 → 可执行「重建工单向量索引」。
-7. **AI 助手**：进入 AI 助手 → 新建会话 → 提问「VPN 连接成功但无法访问内网系统，怎么排查？」→ 流式回答 + 引用来源 → 赞/踩 → 刷新页面历史会话仍在。
-8. **知识库**：上传运维文档 → 启停（停用即从向量库移除）→ 重索引 → 检索测试查看 Top-K 片段与得分。
-9. **统计看板**：查看工单总数、SLA 达成率、AI 来源占比、趋势折线、分类饼图、工程师负载。
+1. **服务目录提单**：`employee` 登录 → 服务目录 → 选择「VPN 接入申请」→ 动态表单填写 → 提交；自动带入默认优先级与处理组。
+2. **智能派单与自动化**：`supervisor` 进入工单详情 → 「智能派单」按技能与当日值班选人；`admin` 在「自动化规则」配置「VPN 分类自动指派网络组 + 内部备注」→ 新单创建后自动生效（执行日志可查）。
+3. **工程师处理**：`engineer` 抢单池抢单 → AI 面板「处理建议 / 相似工单 / 回复草稿」→ 公开回复与内部备注 → 提交解决。
+4. **验收与评价**：`employee` 验收通过 → 评价 5 星 → 关闭；需要时「重开」。
+5. **关联 / 子任务 / 合并**：详情页右栏「关联与子任务」→ 添加关联、拆子任务（父单展示进度）、将重复单合并到主单（源单锁定）。
+6. **问题管理**：`supervisor` 新建问题单 → 关联故障工单 → 填写根因与规避 → 解决 → 「沉淀为知识」生成草稿。
+7. **知识审核**：`supervisor` 进入知识库 → 待审核草稿 → 通过（写入向量库后发布）或驳回。
+8. **变更 + 审批**：`engineer` 提交普通变更（选择 2 级审批模板）→ `supervisor` 在审批中心审批 → 通过后变更自动变为「已批准」→ 实施中 → 完成。
+9. **CMDB 影响分析**：`admin` 维护配置项与关系（成环被拦截）→ 对核心应用做影响分析，查看下游节点、未关闭工单与在途变更。
+10. **告警接入**：`curl -X POST http://localhost:8088/api/webhooks/alerts -H "X-Webhook-Token: dev-webhook-token-change-me" -H "Content-Type: application/json" -d '{"alerts":[{"status":"firing","labels":{"alertname":"DiskFull","instance":"db-01"},"annotations":{"summary":"磁盘使用率 95%"}}]}'` → 自动建告警工单；重复告警追加评论而非重复建单。
+11. **值班与排班**：`supervisor` 在「值班与技能」维护排班与工程师技能标签。
+12. **统计与导出**：统计看板查看满意度分布（CSAT）→ 导出工单 CSV。
 
 ---
 
@@ -165,14 +198,14 @@ cd frontend && npm install && npm run dev
 ```mermaid
 stateDiagram-v2
     [*] --> 待处理: 创建工单
-    待处理 --> 处理中: 指派 / 抢单
+    待处理 --> 处理中: 指派 / 抢单 / 智能派单
     处理中 --> 待验收: 提交解决
     待验收 --> 处理中: 驳回
     待验收 --> 已解决: 验收通过 / 超3天自动验收
     已解决 --> 已关闭: 关闭
     已解决 --> 处理中: 重开(7天内)
     已关闭 --> 处理中: 重开(7天内)
-    待处理 --> 已关闭: 取消
+    待处理 --> 已关闭: 取消 / 合并到主单
     已解决 --> 已解决: 评价(1~5星)
     已关闭 --> 已关闭: 评价(1~5星)
 ```
@@ -185,11 +218,20 @@ Redis 分布式锁（Redisson）预占 → 写 `grab:pending` → RocketMQ 异�
 
 - 建单时按优先级匹配策略写 `due_time`，并发送 RocketMQ 延时消息（18 级延时 + 链式重投）；
 - `@Scheduled` 每 60s 扫描兜底，防止消息丢失；
-- 条件更新 `WHERE sla_status < target AND status IN (0,1,2)` 保证预警/超时只升级一次、不重复通知。
+- 条件更新 `WHERE sla_status < target AND status IN (0,1,2)` 保证预警/超时只升级一次、不重复通知；
+- 升级时触发自动化事件 `TICKET_SLA_WARNING`。
 
 ### 7.4 AI 会话流式落库
 
-前端 `fetch` 读取 `POST /api/chat/sessions/{id}/messages` 的 SSE（`token` / `sources` / `done` / `error`）；后端 `StreamingResponseBody` 转发 Agent 流，边转发边累积答案与引用，结束后写入 `chat_message`（含 `sources_json`、`latency_ms`、`total_tokens`）并记录 `ai_invocation_log`。
+前端 `fetch` 读取 `POST /api/chat/sessions/{id}/messages` 的 SSE（`token` / `sources` / `done` / `error`）；后端 `StreamingResponseBody` 转发 Agent 流，边转发边累积答案与引用，结束后写入 `chat_message` 并记录 `ai_invocation_log`。
+
+### 7.5 审批回调与业务解耦
+
+审批引擎只负责流转与留痕，业务侧实现 `ApprovalCallback`（`bizType` / `onApproved` / `onRejected` / `onWithdrawn`）并由 `ApprovalService` 通过 `ObjectProvider` 按序回调；变更单据此自动完成「待审批 → 已批准 / 已驳回 / 退回草稿」。任务完成用条件更新防并发，同一任务不会被重复审批。
+
+### 7.6 自动化事件流
+
+业务动作（建单 / SLA 预警 / 解决 / 关闭）→ `AutomationService.onEvent` 同步匹配启用规则 → 条件全部命中后按顺序执行动作 → 每个 (规则, 工单, 事件) 写一条 `automation_log`（唯一键幂等）→ 单动作异常记录 `success=0` 不向上抛；动作本身不派发新事件，避免规则互相触发递归。MQ 启用时建单事件在分类回写后触发，保证规则能匹配 AI 分类结果。
 
 ---
 
@@ -197,13 +239,16 @@ Redis 分布式锁（Redisson）预占 → 写 `grab:pending` → RocketMQ 异�
 
 | 项 | 命令 | 结果 |
 |---|---|---|
-| 后端单测（权限矩阵 / 全流程 / 生命周期与 SLA 幂等） | `cd backend && mvn test` | 3 个测试类全部通过 |
+| 后端单测（权限矩阵 / 全流程 / 生命周期与 SLA / **v3 业务流 5 例**） | `cd backend && mvn test` | 4 个测试类全部通过（`Stage1FlowTest` / `PermissionMatrixTest` / `TicketLifecycleTest` / `V3BusinessFlowTest`） |
 | Agent 离线单测（切分 / 分词 / BM25） | `cd agent && pytest -q tests` | 5 passed |
 | 前端生产构建 | `cd frontend && npm run build` | 通过 |
 | v2 全链路验收（57 项） | `python scripts/verify_v2.py` | 57 PASS / 0 FAIL |
+| **v3 全链路验收（53 项）** | `python scripts/verify_v3.py` | **53 PASS / 0 FAIL** |
 | v2 并发复测 | `python scripts/loadtest_v2.py --users 200 --query 300` | 200 并发抢 1 单：仅 1 人成功、DB 仅 1 条 GRAB；300 并发列表查询 0 错误 |
-| 前端页面走查（四角色 + 全业务闭环） | Playwright 脚本（见 `docs/screenshots/`） | 建单→抢单→解决→验收→评价→关闭→重开→指派→AI 对话→检索 全通过 |
-| 容器化全栈（`docker compose up -d` 9 个服务） | 经 Nginx 8088 访问前端与 `/api` 代理 | 后端 health UP、Swagger 可达、`verify_v2.py` 57 PASS / 0 FAIL、抢单 MQ 落库 0.25s、Playwright 5 项 PASS / 0 控制台错误 |
+| 前端页面走查（四角色 + v3 全页面） | Playwright 脚本（截图见 `docs/screenshots/`） | v2 闭环 + v3 九个新页面与工单详情，0 控制台错误 |
+| 容器化全栈（`docker compose up -d`） | 经 Nginx 8088 访问前端与 `/api` 代理 | 后端 health UP、`verify_v2.py` 57 PASS、`verify_v3.py` 53 PASS |
+
+`verify_v3.py` 覆盖：权限点 45 项、问题单、审批模板与变更两级审批、CMDB 成环与影响分析、服务目录动态表单、自动化规则试运行与执行日志、值班技能与智能派单、关联合并子任务、Webhook 去重与恢复、知识草稿审核、CSAT 与 CSV 导出、前端页面入口。
 
 压测摘要（本机单机环境，详见 [`docs/压测报告.md`](docs/压测报告.md)）：
 
@@ -216,9 +261,11 @@ Redis 分布式锁（Redisson）预占 → 写 `grab:pending` → RocketMQ 异�
 
 ```
 ai-ticket-agent/
-├─ backend/                 Spring Boot 后端（controller / service / mapper / security / grab / sla / ai / chat ...）
+├─ backend/                 Spring Boot 后端
 │  ├─ src/main/java/com/itops/ticket/
-│  ├─ src/test/java/        Stage1FlowTest / PermissionMatrixTest / TicketLifecycleTest
+│  │  ├─ controller/ service/ mapper/ entity/ dto/ security/ sla/ grab/ ai/ chat/ cache/
+│  │  └─ problem/ approval/ change/ cmdb/ catalog/ automation/ oncall/ webhook/   ← v3 模块
+│  ├─ src/test/java/        Stage1FlowTest / PermissionMatrixTest / TicketLifecycleTest / V3BusinessFlowTest
 │  ├─ src/test/resources/   H2 schema + application-test.yml
 │  └─ Dockerfile
 ├─ agent/                   Python AI Agent（FastAPI + LangGraph + Qdrant 混合检索）
@@ -226,13 +273,12 @@ ai-ticket-agent/
 │  ├─ tests/                离线单测
 │  └─ Dockerfile
 ├─ frontend/                Vue3 + Ant Design Vue 4 + ant-design-x-vue + ECharts
-│  ├─ src/{api,components,directives,layouts,router,stores,styles,utils,views}
-│  ├─ nginx.conf
+│  ├─ src/views/            Tickets / Problems / Changes / Approvals / Cmdb / Catalog / Automation / Oncall / KnowledgeBase / Stats ...
 │  └─ Dockerfile
-├─ deploy/                  docker-compose.yml / init.sql / migration_v2.sql / .env.example / rocketmq/broker.conf
-├─ scripts/                 verify_v2.py / loadtest_v2.py
+├─ deploy/                  docker-compose.yml / init.sql / migration_v2.sql / migration_v3.sql / .env.example / rocketmq/broker.conf
+├─ scripts/                 verify_v2.py / verify_v3.py / loadtest_v2.py
 ├─ jmeter/                  压测脚本与数据准备脚本
-├─ docs/                    architecture.md / 压测报告.md / 开发偏差与决策记录.md / screenshots/
+├─ docs/                    architecture.md / 压测报告.md / 启动说明.md / 开发偏差与决策记录.md / screenshots/
 ├─ .github/workflows/ci.yml GitHub Actions（backend + agent + frontend）
 └─ README.md
 ```
@@ -251,24 +297,41 @@ ai-ticket-agent/
 | 统计报表 | 管理后台（角色权限） |
 | ![统计报表](docs/screenshots/06-stats.png) | ![角色权限](docs/screenshots/18-admin-roles.png) |
 
+v3.0 / v3.1 新页面：
+
+| 问题管理 | 变更管理 |
+|---|---|
+| ![问题管理](docs/screenshots/25-problems.png) | ![变更管理](docs/screenshots/26-changes.png) |
+| 审批中心 | CMDB 配置项 |
+| ![审批中心](docs/screenshots/27-approvals.png) | ![CMDB](docs/screenshots/28-cmdb.png) |
+| 服务目录 | 自动化规则 |
+| ![服务目录](docs/screenshots/29-catalog.png) | ![自动化规则](docs/screenshots/30-automations.png) |
+| 值班与技能 | 知识审核 |
+| ![值班与技能](docs/screenshots/31-oncall.png) | ![知识审核](docs/screenshots/32-kb-review.png) |
+| 统计（CSAT） | 工单详情（关联与子任务） |
+| ![统计 CSAT](docs/screenshots/33-stats-csat.png) | ![工单关联](docs/screenshots/34-ticket-relations.png) |
+
 ---
 
 ## 十一、文档索引
 
 - [`../05_企业级升级方案.md`](../05_企业级升级方案.md)：v2 完整方案（权限模型、状态机、SLA、AI 产品化、前端方案、分期实施）
-- [`../06_业务扩展方案.md`](../06_业务扩展方案.md)：v3 业务扩展方案（问题 / 变更 + 审批 / CMDB / 服务目录 / 自动化规则 / 排班 / Webhook，规划中）
-- [`docs/启动说明.md`](docs/启动说明.md)：**启动专篇**——两种启动方式（Compose 全栈 / 本地开发）、9 个组件职责与端口、环境变量总表、启停运维命令、常见问题排查
-- [`docs/architecture.md`](docs/architecture.md)：架构图 / ER 图 / 状态机 / 抢单与 AI 时序图（Mermaid）
+- [`../06_业务扩展方案.md`](../06_业务扩展方案.md)：v3 业务扩展方案（问题 / 变更 + 审批 / CMDB / 服务目录 / 自动化规则 / 排班 / 关联合并 / Webhook / 知识审核 / CSAT，含实施状态与验收结果）
+- [`docs/启动说明.md`](docs/启动说明.md)：**启动专篇**——两种启动方式、9 个组件职责与端口、环境变量总表（含 `WEBHOOK_TOKEN`）、旧数据卷升级、启停运维命令、常见问题排查
+- [`docs/architecture.md`](docs/architecture.md)：架构图 / ER 图 / 状态机 / 抢单、审批回调、自动化事件流、智能派单与 Webhook 时序图
 - [`docs/压测报告.md`](docs/压测报告.md)：v1 基线 + v2 复测
-- [`docs/开发偏差与决策记录.md`](docs/开发偏差与决策记录.md)：开发过程中的偏差、取舍与已知限制
-- [`../04_简历话术与面试准备.md`](../04_简历话术与面试准备.md)：v2 简历描述、自我介绍与高频追问
+- [`docs/开发偏差与决策记录.md`](docs/开发偏差与决策记录.md)：开发过程中的偏差、取舍与已知限制（含 v3 决策节）
+- [`../04_简历话术与面试准备.md`](../04_简历话术与面试准备.md)：v3 简历描述、自我介绍与高频追问
 
 ---
 
 ## 十二、已知限制与说明
 
 - **AI 依赖外部 Key**：未配置 `DEEPSEEK_API_KEY` 时 Agent 以 Mock 模式运行（分类/建议/摘要为规则模板），配置后切换真实模型；Embedding 维度需与 Qdrant collection 一致（默认 1024）。
+- **Webhook 鉴权**：使用共享 Token（`X-Webhook-Token` 对比 `app.webhook.token`），默认值为开发用占位串，部署时务必通过 `WEBHOOK_TOKEN` 环境变量覆盖；未实现签名验签与 IP 白名单。
+- **旧数据卷升级**：v1/v2 存量库需手动执行 `deploy/migration_v3.sql`（幂等），否则缺少 v3 表与 `ticket`/`kb_document` 新列。
 - **单机演示环境**：RocketMQ 单 Master、MySQL 单实例、后端单实例；生产化需补集群、限流降级、密钥托管与 HTTPS。
-- **SSE 连接断开日志**：浏览器关闭页面时后端可能打印 `AsyncRequestNotUsableException`/连接中止日志，属连接关闭噪音，不影响业务（抢单落库与通知已写库）。
-- **批量指派**：前端对选中的待处理工单逐条调用指派接口，未做后端批量事务接口，属于 MVP 取舍。
+- **CSAT 聚合在应用层**：为兼容 H2 测试库，满意度分组统计在 Java 侧聚合，数据量增大后应下推 SQL。
+- **SSE 连接断开日志**：浏览器关闭页面时后端可能打印 `AsyncRequestNotUsableException` 等连接关闭噪音，不影响业务。
+- **批量指派**：前端对选中工单逐条调用指派接口，未做后端批量事务接口，属 MVP 取舍。
 - **个人中心**：展示资料、权限点与我的工单统计，未提供修改密码接口（v2 范围外）。

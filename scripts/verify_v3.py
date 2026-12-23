@@ -1,0 +1,278 @@
+"""v3.0 + v3.1 全链路验收脚本（真实环境：后端 8080 + Agent 8000 + MySQL/Redis/RocketMQ/MinIO/Qdrant）。
+
+运行：agent/.venv/Scripts/python.exe scripts/verify_v3.py
+覆盖：45 权限点 → 问题管理 → 审批+变更 → CMDB 成环/影响分析 → 服务目录动态表单
+     → 自动化规则 → 值班技能与智能派单 → 关联/子任务/合并 → 告警 Webhook
+     → 知识审核 → CSAT/CSV 导出 → 前端入口。
+"""
+import time
+
+import httpx
+
+BASE = "http://127.0.0.1:8080"
+FRONT = "http://127.0.0.1:8088"
+WEBHOOK_TOKEN = "dev-webhook-token-change-me"
+c = httpx.Client(base_url=BASE, timeout=120)
+
+passed, failed = [], []
+stamp = int(time.time())
+
+
+def check(name, cond, detail=""):
+    if cond:
+        passed.append(name)
+        print(f"  [PASS] {name}")
+    else:
+        failed.append(name)
+        print(f"  [FAIL] {name} {str(detail)[:300]}")
+
+
+def login(username, password):
+    r = c.post("/api/auth/login", json={"username": username, "password": password})
+    body = r.json()
+    assert body["code"] == 0, f"login {username} failed: {body}"
+    return body["data"]["token"], body["data"]["user"]
+
+
+def H(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def ok(resp):
+    body = resp.json()
+    return body.get("code") == 0, body
+
+
+admin_t, admin_u = login("admin", "admin123")
+sup_t, sup_u = login("supervisor", "supervisor123")
+eng_t, eng_u = login("engineer", "engineer123")
+emp_t, emp_u = login("employee", "employee123")
+
+print("== 1. 权限点增量 ==")
+check("admin 拥有 45 个权限点", len(admin_u["perms"]) == 45, len(admin_u["perms"]))
+check("supervisor 有 problem/change/approval/cmdb/automation/oncall 权限",
+      {"problem:manage", "change:approve", "approval:view", "cmdb:manage", "automation:view", "oncall:manage"} <= set(sup_u["perms"]))
+check("employee 有 catalog:view 与 approval:view",
+      {"catalog:view", "approval:view"} <= set(emp_u["perms"]))
+
+print("== 2. 问题管理 ==")
+r = c.post("/api/problems", headers=H(sup_t), json={
+    "title": f"VPN 网关偶发超时-{stamp}", "description": "高峰期 VPN 连接超时，影响远程办公", "priority": 2, "category": "网络/VPN"})
+good, body = ok(r)
+problem_id = (body.get("data") or {}).get("id")
+check("主管创建问题单", good and problem_id, body)
+r = c.post(f"/api/problems/{problem_id}/claim", headers=H(sup_t))
+check("认领问题单（0→1）", r.json().get("code") == 0, r.text[:150])
+r = c.post(f"/api/problems/{problem_id}/resolve", headers=H(sup_t), json={
+    "rootCause": "VPN 网关会话表满，旧会话未及时回收", "workaround": "重启会话清理服务并扩容会话表", "knownError": True})
+check("解决并填写根因（1→2）", r.json().get("code") == 0, r.text[:150])
+r = c.post(f"/api/problems/{problem_id}/to-kb", headers=H(sup_t))
+kb_doc_id = (r.json().get("data") or {}).get("id")
+check("问题沉淀为知识草稿（待审核）", r.json().get("code") == 0 and kb_doc_id, r.text[:150])
+
+print("== 3. 审批引擎 + 变更管理 ==")
+r = c.post("/api/approval/templates", headers=H(admin_t), json={
+    "name": f"验收两级变更审批-{stamp}", "bizType": "CHANGE", "description": "验收脚本创建", "enabled": True,
+    "nodes": [
+        {"nodeName": "部门负责人", "approverType": "USER", "approverValue": "1"},
+        {"nodeName": "系统管理员", "approverType": "USER", "approverValue": "1"},
+    ]})
+good, body = ok(r)
+template_id = ((body.get("data") or {}).get("template") or {}).get("id")
+check("创建两级审批模板", good and template_id, body)
+r = c.post("/api/changes", headers=H(admin_t), json={
+    "title": f"升级 VPN 网关-{stamp}", "description": "升级网关固件到最新稳定版", "changeType": 0, "riskLevel": 1,
+    "plan": "滚动升级，逐台摘流", "rollbackPlan": "回滚旧镜像并恢复配置",
+    "windowStart": "2026-12-28 22:00:00", "windowEnd": "2026-12-28 23:30:00"})
+good, body = ok(r)
+change_id = (body.get("data") or {}).get("id")
+check("创建变更单（草稿）", good and change_id and body["data"]["status"] == 0, body)
+r = c.post(f"/api/changes/{change_id}/submit", headers=H(admin_t), json={"templateId": template_id})
+check("提交审批（0→1）", r.json().get("code") == 0 and r.json()["data"]["status"] == 1, r.text[:200])
+r = c.get(f"/api/changes/{change_id}", headers=H(admin_t))
+approval = (r.json().get("data") or {}).get("approval") or {}
+instance_id = (approval.get("instance") or {}).get("id")
+check("变更详情返回审批实例与节点", instance_id and len(approval.get("nodes") or []) == 2, approval)
+r = c.post(f"/api/approvals/{instance_id}/approve", headers=H(admin_t), json={"comment": "一级同意"})
+check("一级审批同意", r.json().get("code") == 0, r.text[:150])
+r = c.post(f"/api/approvals/{instance_id}/approve", headers=H(admin_t), json={"comment": "二级同意"})
+check("二级审批同意", r.json().get("code") == 0, r.text[:150])
+r = c.get(f"/api/changes/{change_id}", headers=H(admin_t))
+check("审批通过后变更自动变为已批准（status=2）", (r.json().get("data") or {}).get("change", {}).get("status") == 2, r.text[:200])
+r = c.post(f"/api/changes/{change_id}/start", headers=H(admin_t))
+check("开始实施（2→3）", r.json().get("code") == 0 and r.json()["data"]["status"] == 3, r.text[:150])
+r = c.post(f"/api/changes/{change_id}/complete", headers=H(admin_t), json={"resultRemark": "升级成功，监控正常"})
+check("完成变更（3→4）", r.json().get("code") == 0 and r.json()["data"]["status"] == 4, r.text[:150])
+
+print("== 4. CMDB 关系成环与影响分析 ==")
+r = c.post("/api/cmdb", headers=H(admin_t), json={"name": f"核心交换机-{stamp}", "ciType": "NETWORK", "env": 0, "status": 0})
+ci_a = (r.json().get("data") or {}).get("id")
+r = c.post("/api/cmdb", headers=H(admin_t), json={"name": f"OA 应用-{stamp}", "ciType": "APP", "env": 0, "status": 0})
+ci_b = (r.json().get("data") or {}).get("id")
+check("创建两个配置项（自动编号）", ci_a and ci_b, r.text[:150])
+r = c.post(f"/api/cmdb/{ci_a}/relations", headers=H(admin_t), json={"targetCiId": ci_b, "relationType": 0})
+good, body = ok(r)
+relation_id = (body.get("data") or {}).get("id")
+check("新增关系 A→B", good and relation_id, body)
+r = c.post(f"/api/cmdb/{ci_b}/relations", headers=H(admin_t), json={"targetCiId": ci_a, "relationType": 0})
+check("反向关系成环被拒（40006）", r.json().get("code") == 40006, r.text[:150])
+r = c.get(f"/api/cmdb/{ci_b}/impact", headers=H(admin_t))
+impact = r.json().get("data") or {}
+check("影响分析包含上游节点", r.json().get("code") == 0 and len(impact.get("nodes") or []) >= 2, impact)
+r = c.delete(f"/api/cmdb/{ci_a}", headers=H(admin_t))
+check("有关联的 CI 不可删除（40904）", r.json().get("code") == 40904, r.text[:150])
+r = c.delete(f"/api/cmdb/relations/{relation_id}", headers=H(admin_t))
+check("删除关系成功", r.json().get("code") == 0, r.text[:150])
+
+print("== 5. 服务目录与动态表单 ==")
+r = c.post("/api/catalog/manage", headers=H(admin_t), json={
+    "name": f"VPN 权限开通-{stamp}", "category": "网络与 VPN", "description": "申请 VPN 访问权限",
+    "defaultPriority": 2, "enabled": True, "sort": 1,
+    "formSchema": [
+        {"key": "reason", "label": "申请原因", "type": "text", "required": True},
+        {"key": "days", "label": "使用天数", "type": "number", "required": False},
+    ]})
+good, body = ok(r)
+catalog_id = (body.get("data") or {}).get("id")
+check("管理员创建服务目录项", good and catalog_id, body)
+r = c.post("/api/tickets", headers=H(emp_t), json={"catalogId": catalog_id, "formData": {}})
+check("缺必填动态字段被拒（40000）", r.json().get("code") == 40000, r.text[:150])
+r = c.post("/api/tickets", headers=H(emp_t), json={"catalogId": catalog_id, "formData": {"reason": "出差需要", "days": 7}})
+cat_ticket = r.json().get("data") or {}
+check("带目录提单自动带入默认优先级与目录名",
+      r.json().get("code") == 0 and cat_ticket.get("priority") == 2 and cat_ticket.get("catalogName"), cat_ticket)
+r = c.get("/api/catalog", headers=H(emp_t))
+check("员工可浏览启用目录", r.json().get("code") == 0 and any(x["id"] == catalog_id for x in r.json()["data"]), r.text[:150])
+
+print("== 6. 自动化规则引擎 ==")
+r = c.post("/api/automations", headers=H(admin_t), json={
+    "name": f"验收-紧急工单降级-{stamp}", "description": "验收脚本", "triggerEvent": "TICKET_CREATED",
+    "conditions": [{"field": "priority", "op": "gte", "value": 3}],
+    "actions": [{"type": "SET_PRIORITY", "params": {"priority": 0}},
+                {"type": "ADD_COMMENT", "params": {"content": "自动化规则验收"}}]})
+good, body = ok(r)
+rule_id = (body.get("data") or {}).get("id")
+check("创建自动化规则", good and rule_id, body)
+r = c.post("/api/tickets", headers=H(emp_t), json={
+    "title": f"自动化验收紧急工单-{stamp}", "description": "核心交换机故障", "priority": 3})
+auto_ticket = (r.json().get("data") or {}).get("id")
+# MQ 启用时规则在 AI 分类回写后触发，轮询等待优先级被改为 0
+new_priority = None
+for _ in range(15):
+    time.sleep(1)
+    r = c.get(f"/api/tickets/{auto_ticket}", headers=H(admin_t))
+    new_priority = (r.json().get("data") or {}).get("priority")
+    if new_priority == 0:
+        break
+check("建单后自动化规则生效（优先级 3→0）", new_priority == 0, new_priority)
+r = c.get("/api/automations/logs", headers=H(admin_t), params={"ticketId": auto_ticket})
+logs = r.json().get("data") or {}
+check("automation_log 有执行记录", logs.get("total", 0) >= 1 and logs["records"][0]["success"] == 1, logs)
+r = c.post("/api/automations/test", headers=H(admin_t), json={
+    "ticketId": auto_ticket, "conditions": [{"field": "priority", "op": "eq", "value": 0}]})
+check("试运行匹配返回 true", r.json().get("data", {}).get("matched") is True, r.text[:150])
+r = c.put(f"/api/automations/{rule_id}/status", headers=H(admin_t), json={"enabled": False})
+check("停用自动化规则", r.json().get("code") == 0, r.text[:150])
+
+print("== 7. 值班排班、技能与智能派单 ==")
+r = c.get("/api/skills", headers=H(admin_t))
+skills = r.json().get("data") or []
+eng_row = next((x for x in skills if x["userId"] == eng_u["id"]), None)
+check("技能列表包含工程师及其处理组", eng_row is not None and eng_row.get("deptId"), skills[:2])
+network_dept = eng_row["deptId"] if eng_row else None
+r = c.put(f"/api/skills/{eng_u['id']}", headers=H(admin_t), json={
+    "skills": [{"skillCode": "NETWORK", "skillName": "网络", "level": 3}]})
+check("保存工程师技能（覆盖式）", r.json().get("code") == 0, r.text[:150])
+today = time.strftime("%Y-%m-%d")
+r = c.post("/api/oncall", headers=H(admin_t), json={
+    "deptId": network_dept, "startDate": today, "endDate": today, "primaryUserId": eng_u["id"], "remark": "验收排班"})
+good, body = ok(r)
+schedule_id = (body.get("data") or {}).get("id")
+check("新增今日值班排班", good and schedule_id, body)
+r = c.post("/api/oncall", headers=H(admin_t), json={
+    "deptId": network_dept, "startDate": today, "endDate": today, "primaryUserId": eng_u["id"]})
+check("同组同日期重叠排班被拒（40905）", r.json().get("code") == 40905, r.text[:150])
+r = c.post("/api/tickets", headers=H(admin_t), json={
+    "title": f"智能派单验收-{stamp}", "description": "网络故障", "priority": 2, "groupId": network_dept})
+assign_ticket = (r.json().get("data") or {}).get("id")
+r = c.post(f"/api/tickets/{assign_ticket}/auto-assign", headers=H(admin_t))
+res = r.json().get("data") or {}
+check("智能派单命中当日值班工程师", r.json().get("code") == 0 and res.get("handlerId") == eng_u["id"] and "值班" in (res.get("reason") or ""), res)
+r = c.delete(f"/api/oncall/{schedule_id}", headers=H(admin_t))
+check("删除排班", r.json().get("code") == 0, r.text[:150])
+
+print("== 8. 工单关联、子任务与合并 ==")
+r = c.post("/api/tickets", headers=H(emp_t), json={"title": f"主工单-邮箱异常-{stamp}", "description": "邮箱无法登录", "priority": 2})
+t_main = (r.json().get("data") or {}).get("id")
+r = c.post("/api/tickets", headers=H(emp_t), json={"title": f"重复工单-邮箱异常-{stamp}", "description": "邮箱无法登录", "priority": 2})
+t_dup = (r.json().get("data") or {}).get("id")
+r = c.post(f"/api/tickets/{t_main}/relations", headers=H(admin_t), json={"relatedTicketId": t_dup, "relationType": 0})
+check("添加工单关联", r.json().get("code") == 0, r.text[:150])
+r = c.post(f"/api/tickets/{t_main}/children", headers=H(admin_t), json={
+    "title": f"子任务-重置密码-{stamp}", "description": "重置邮箱密码并通知用户", "priority": 1})
+child = r.json().get("data") or {}
+check("创建子任务并继承父单", r.json().get("code") == 0 and child.get("parentId") == t_main, child)
+r = c.post(f"/api/tickets/{t_dup}/merge", headers=H(admin_t), json={"targetTicketId": t_main, "remark": "同一故障"})
+merged = r.json().get("data") or {}
+check("合并重复工单（源单关闭并指向主单）",
+      r.json().get("code") == 0 and merged.get("status") == 4 and merged.get("mergeIntoId") == t_main, merged)
+r = c.post(f"/api/tickets/{t_dup}/assign", headers=H(admin_t), json={"groupId": 1})
+check("被合并工单禁止指派（40001）", r.json().get("code") == 40001, r.text[:150])
+r = c.get(f"/api/tickets/{t_main}/relations", headers=H(admin_t))
+rel = r.json().get("data") or {}
+check("主单关联信息包含关联/子任务/被合并来源",
+      len(rel.get("relations") or []) >= 1 and len(rel.get("children") or []) >= 1 and len(rel.get("mergedFrom") or []) >= 1, rel)
+
+print("== 9. 告警 Webhook ==")
+instance = f"oa-app-verify-{stamp}"
+alert_body = {
+    "status": "firing",
+    "alerts": [{
+        "labels": {"alertname": "HighCPUVerify", "severity": "critical", "instance": instance},
+        "annotations": {"summary": "CPU 持续 5 分钟超过 90%", "description": f"实例 {instance} CPU 95%"},
+        "startsAt": "2026-12-23T10:00:00+08:00",
+    }],
+}
+r = c.post("/api/webhooks/alerts", headers={"X-Webhook-Token": "wrong"}, json=alert_body)
+check("错误 token 被拒（40300）", r.json().get("code") == 40300, r.text[:150])
+r = c.post("/api/webhooks/alerts", headers={"X-Webhook-Token": WEBHOOK_TOKEN}, json=alert_body)
+check("firing 首次自动建单", r.json().get("code") == 0 and r.json()["data"]["created"] == 1, r.text[:200])
+r = c.post("/api/webhooks/alerts", headers={"X-Webhook-Token": WEBHOOK_TOKEN}, json=alert_body)
+check("同告警再次 firing 不重复建单并追加评论", r.json().get("data", {}).get("created") == 0 and r.json()["data"]["commented"] == 1, r.text[:200])
+resolved_body = {"status": "resolved", "alerts": [{"labels": {"alertname": "HighCPUVerify", "instance": instance},
+                                                 "annotations": {"summary": "CPU 已恢复"}}]}
+r = c.post("/api/webhooks/alerts", headers={"X-Webhook-Token": WEBHOOK_TOKEN}, json=resolved_body)
+check("resolved 追加恢复评论", r.json().get("data", {}).get("commented") == 1, r.text[:200])
+
+print("== 10. 知识沉淀审核 ==")
+r = c.post(f"/api/tickets/{t_main}/to-kb", headers=H(admin_t))
+draft = r.json().get("data") or {}
+check("工单沉淀生成知识草稿（reviewStatus=0）", r.json().get("code") == 0 and draft.get("reviewStatus") == 0, draft)
+r = c.get("/api/kb/drafts", headers=H(admin_t))
+drafts = r.json().get("data") or []
+check("待审核列表包含问题与工单草稿",
+      any(d["id"] == kb_doc_id for d in drafts) and any(d["id"] == draft.get("id") for d in drafts), len(drafts))
+if draft.get("id"):
+    r = c.post(f"/api/kb/documents/{draft['id']}/approve", headers=H(admin_t))
+    body = r.json()
+    check("审核通过后发布并写入向量库", body.get("code") == 0 and body["data"]["reviewStatus"] == 1, body)
+
+print("== 11. 满意度分析与 CSV 导出 ==")
+r = c.get("/api/stats/csat", headers=H(admin_t), params={"groupBy": "group"})
+csat = r.json().get("data") or {}
+check("CSAT 接口返回总数/均分/好评率/分布/分组行",
+      r.json().get("code") == 0 and "avgScore" in csat and len(csat.get("distribution") or []) == 5 and "rows" in csat, csat)
+r = c.get("/api/stats/export/tickets", headers=H(admin_t))
+content = r.content
+check("CSV 导出带 UTF-8 BOM 与表头", r.status_code == 200 and content[:3] == b"\xef\xbb\xbf"
+      and "工单ID,标题,优先级,状态".encode("utf-8") in content, content[:80])
+check("CSV Content-Type 为 text/csv", "text/csv" in r.headers.get("content-type", ""), r.headers.get("content-type"))
+
+print("== 12. 前端入口 ==")
+r = httpx.get(FRONT, timeout=20)
+check("前端 Nginx 入口可访问", r.status_code == 200 and "<div id=\"app\">" in r.text, r.status_code)
+
+print(f"\n合计 PASS={len(passed)} FAIL={len(failed)}")
+if failed:
+    print("失败项：" + "; ".join(failed))
+    raise SystemExit(1)

@@ -1,4 +1,4 @@
-# 架构与核心时序（v2.0）
+# 架构与核心时序（v3.1）
 
 > 本文用 Mermaid 描述系统架构、数据模型、状态机与关键链路时序。GitHub / Typora / VS Code 均可直接渲染。
 
@@ -62,7 +62,8 @@ flowchart LR
 - `sla`：策略匹配、延时消息生产/消费、定时兜底扫描、自动验收；
 - `ai`：Agent 客户端（分类/检索/工单 AI 面板/索引）、分类消费者；
 - `chat`：会话与消息持久化、SSE 转发与落库、赞踩反馈；
-- `security`：JWT 过滤器（解析 `perms`/`deptId`）、权限点目录 `PermCatalog`、`PermService`。
+- `security`：JWT 过滤器（解析 `perms`/`deptId`）、权限点目录 `PermCatalog`、`PermService`；
+- **v3 新增模块包**：`problem`（问题单）、`approval`（审批引擎 + `ApprovalCallback` SPI）、`change`（变更单，实现回调）、`cmdb`（配置项、关系、BFS 成环与影响分析）、`catalog`（服务目录与动态表单校验）、`automation`（规则引擎与执行日志）、`oncall`（排班、技能、智能派单选人）、`webhook`（告警接入与去重）。
 
 ---
 
@@ -295,3 +296,125 @@ flowchart LR
     B --> A
     A --> Q
 ```
+
+---
+
+## 九、v3 业务扩展架构（v3.0 四件套 + v3.1 平台能力）
+
+### 9.1 新增数据表（18 张，见 `deploy/migration_v3.sql`）
+
+| 域 | 表 | 说明 |
+|---|---|---|
+| 问题 | `problem`、`problem_ticket` | 问题单（根因/规避/已知错误）与关联工单多对多 |
+| 审批 | `approval_template`、`approval_template_node`、`approval_instance`、`approval_task`、`approval_record` | 模板/节点/实例/任务/留痕五表，节点串行 |
+| 变更 | `change_request` | 状态 0 草稿 / 1 待审批 / 2 已批准 / 3 实施中 / 4 已完成 / 5 已驳回 / 6 已取消，关联审批实例与影响 CI |
+| CMDB | `ci_item`、`ci_relation`、`ci_link` | 配置项、CI 间有向关系（0~3）、CI 与工单/变更统一关联 |
+| 服务目录 | `service_catalog` | 目录项（分类、默认优先级/处理组、`form_schema` JSON） |
+| 自动化 | `automation_rule`、`automation_log` | 规则（触发器/条件 JSON/动作 JSON）与执行日志（唯一键 `rule_id+ticket_id+trigger_event` 幂等） |
+| 值班技能 | `user_skill`、`oncall_schedule`、`category_skill` | 技能标签（1~3 级）、排班（日期 + 起止时间）、分类→技能映射 |
+| 关联 | `ticket_relation` | 工单间关系 0 关联 / 1 重复 / 2 被阻塞；另有 `ticket.parent_id`、`ticket.merge_into_id` 列 |
+| 存量扩展 | `ticket.catalog_id/form_data/parent_id/merge_into_id/alert_key`；`kb_document.review_status/source_type/source_id/reviewer_id/review_remark` | 幂等 `add_col` 存储过程补列 |
+
+### 9.2 审批回调时序（变更单接入审批引擎）
+
+```mermaid
+sequenceDiagram
+    participant U as 提交人
+    participant CS as ChangeService
+    participant AS as ApprovalService
+    participant DB as MySQL
+    participant CB as ApprovalCallback(ChangeService)
+
+    U->>CS: POST /api/changes/{id}/submit
+    CS->>CS: 校验 changeType≠2(普通/标准) 需 ≥2 节点模板
+    CS->>AS: start(bizType=CHANGE, bizId, templateId)
+    AS->>DB: 写 approval_instance + 首个节点 approval_task
+    CS->>DB: change_request.status = 1(待审批)
+    U->>AS: POST /api/approvals/tasks/{taskId}/approve
+    AS->>DB: 条件更新任务状态(防并发重复审批) + 写 approval_record
+    alt 还有下一节点
+        AS->>DB: 生成下一节点 approval_task
+    else 全部节点通过
+        AS->>DB: instance.status = APPROVED
+        AS->>CB: onApproved(instance)
+        CB->>DB: change_request.status = 2(已批准)
+    end
+    Note over AS,CB: ApprovalService 注入 ObjectProvider&lt;ApprovalCallback&gt;<br/>按 orderedStream 回调，避免与 ChangeService 循环依赖
+```
+
+### 9.3 自动化事件流
+
+```mermaid
+flowchart LR
+    T1[TicketService.create<br/>MQ 关闭时] --> E[AutomationService.onEvent]
+    T2[分类消费者 applyClassifyResult<br/>MQ 开启时触发 TICKET_CREATED] --> E
+    T3[TicketService.resolve] -->|TICKET_RESOLVED| E
+    T4[TicketService.close 非取消] -->|TICKET_CLOSED| E
+    T5[SlaService.applyWarn/applyBreach] -->|TICKET_SLA_WARNING| E
+    E --> R[查询启用规则<br/>trigger_event 匹配]
+    R --> C{条件全部命中?<br/>字段/操作符白名单}
+    C -- 否 --> X[跳过]
+    C -- 是 --> L{automation_log<br/>唯一键幂等}
+    L -- 已执行 --> X
+    L -- 首次 --> A[按序执行动作<br/>ASSIGN_GROUP/ASSIGN_USER/SET_PRIORITY/<br/>SET_CATEGORY/NOTIFY/ADD_COMMENT/AUTO_ASSIGN]
+    A --> LOG[写 automation_log<br/>单动作异常 success=0 不抛出]
+    A -.->|动作不再派发事件| NO[防递归]
+```
+
+- `TicketService` / `SlaService` 用 `ObjectProvider<AutomationService>` 延迟解析，打断「规则引擎 → 工单服务」的循环依赖；
+- `/api/automations/test` 仅做条件匹配试运行，不写日志、不执行动作。
+
+### 9.4 智能派单选人流程
+
+```mermaid
+flowchart TB
+    A[POST /api/tickets/{id}/auto-assign 或 AUTO_ASSIGN 动作] --> B[取工单 groupId]
+    B --> C{处理组启用工程师}
+    C -- 空 --> C2[退回全部启用工程师]
+    C -- 非空 --> D[按分类技能过滤<br/>category_skill → user_skill]
+    C2 --> D
+    D --> E{技能匹配结果}
+    E -- 空 --> E2[退回上一步候选集]
+    E -- 非空 --> F[当日值班人优先<br/>oncall_schedule]
+    E2 --> F
+    F --> G[在途工单数升序<br/>技能等级降序<br/>id 升序]
+    G --> H[复用 assign 落库 + 写操作记录 + 通知]
+```
+
+### 9.5 告警 Webhook 去重与恢复
+
+```mermaid
+sequenceDiagram
+    participant M as 监控系统
+    participant WC as WebhookController
+    participant WS as WebhookService
+    participant DB as MySQL
+
+    M->>WC: POST /api/webhooks/alerts<br/>X-Webhook-Token + alerts[]
+    WC->>WC: 校验 token（app.webhook.token），不经过 JWT
+    loop 每条告警（单次最多 20 条）
+        WS->>WS: alert_key = alertname|instance
+        alt status = firing
+            WS->>DB: 查未关闭且 alert_key 相同的工单
+            alt 已存在
+                WS->>DB: 追加公开评论（commented++）
+            else 不存在
+                WS->>DB: 建单 source=ALERT（severity → priority）并回写 alert_key（created++）
+            end
+        else status = resolved
+            WS->>DB: 同 key 未关闭工单追加恢复评论（commented++）
+        end
+    end
+    WC-->>M: {created, commented, skipped}
+```
+
+### 9.6 关联合并与知识沉淀
+
+- **关联**：`ticket_relation` 双向记录（OUT/IN），`DELETE` 解除；操作类型 `LINK/UNLINK`；
+- **子任务**：`parent_id` 指向父单，继承父单 `creatorId/groupId`，可选 `handlerId`；父单详情聚合 `children/childrenTotal/childrenDone`；
+- **合并**：源单 `status=4` + `merge_into_id=主单`，写 `MERGE` 操作记录与公开评论；此后源单任何流转被 `assertNotMerged` 拦截（40001）；
+- **知识沉淀**：工单 `POST /api/tickets/{id}/to-kb` 或问题 `toKb` 生成 `kb_document` 草稿（`review_status=0`，`source_type=TICKET/PROBLEM`），经 `kb:review` 审核通过后调用 Agent `addDocument` 写向量并置 `review_status=1/status=1`；未通过审核禁止启用与重索引。
+
+### 9.7 服务目录动态表单校验
+
+`service_catalog.form_schema` 为 JSON 数组，字段 `{key,label,type,required,options,placeholder}`：`key` 需匹配 `^[a-zA-Z0-9_]{1,32}$`，`type` 白名单 `text/textarea/select/radio/number/date`，字段数 ≤20。提单时 `TicketCreateRequest` 携带 `catalogId + formData`，`ServiceCatalogService.applyCatalog` 校验必填/选项/数字范围后生成标题（`目录名 - 昵称`）、追加描述字段列表，并按目录默认值补全优先级与处理组；普通提单走原有必填校验。

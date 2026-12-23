@@ -39,6 +39,18 @@ const routes = [
         meta: { title: '工单详情', hidden: true, activeMenu: '/tickets' },
       },
       {
+        path: 'problems',
+        name: 'Problems',
+        component: () => import('@/views/ProblemList.vue'),
+        meta: { title: '问题管理', icon: 'BugOutlined', perms: ['problem:view'] },
+      },
+      {
+        path: 'problems/:id',
+        name: 'ProblemDetail',
+        component: () => import('@/views/ProblemDetail.vue'),
+        meta: { title: '问题详情', hidden: true, activeMenu: '/problems' },
+      },
+      {
         path: 'ai',
         name: 'AiAssistant',
         component: () => import('@/views/AiAssistant.vue'),

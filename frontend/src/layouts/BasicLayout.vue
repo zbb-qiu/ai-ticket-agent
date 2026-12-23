@@ -131,6 +131,13 @@ import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   FileTextOutlined,
+  BugOutlined,
+  SwapOutlined,
+  AuditOutlined,
+  DatabaseOutlined,
+  AppstoreOutlined,
+  ScheduleOutlined,
+  ThunderboltFilled,
 } from '@ant-design/icons-vue'
 import { useUserStore } from '@/stores/user'
 import { useNotificationStore } from '@/stores/notification'
@@ -150,6 +157,13 @@ const icons: Record<string, any> = {
   BookOutlined,
   BarChartOutlined,
   SettingOutlined,
+  BugOutlined,
+  SwapOutlined,
+  AuditOutlined,
+  DatabaseOutlined,
+  AppstoreOutlined,
+  ScheduleOutlined,
+  ThunderboltFilled,
 }
 
 const collapsed = ref(false)

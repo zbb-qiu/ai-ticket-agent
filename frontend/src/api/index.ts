@@ -113,6 +113,22 @@ export const adminApi = {
   reindexTickets: () => http.post('/admin/ai/reindex-tickets'),
 }
 
+// ---------- 问题管理（v3.0） ----------
+export const problemApi = {
+  page: (params: any) => http.get('/problems', { params }),
+  create: (data: any) => http.post('/problems', data),
+  detail: (id: number | string) => http.get(`/problems/${id}`),
+  update: (id: number | string, data: any) => http.put(`/problems/${id}`, data),
+  claim: (id: number | string) => http.post(`/problems/${id}/claim`),
+  resolve: (id: number | string, data: any) => http.post(`/problems/${id}/resolve`, data),
+  close: (id: number | string, data?: any) => http.post(`/problems/${id}/close`, data || {}),
+  reopen: (id: number | string) => http.post(`/problems/${id}/reopen`),
+  cancel: (id: number | string, data?: any) => http.post(`/problems/${id}/cancel`, data || {}),
+  linkTickets: (id: number | string, ticketIds: number[]) => http.post(`/problems/${id}/tickets`, { ticketIds }),
+  unlinkTicket: (id: number | string, ticketId: number) => http.delete(`/problems/${id}/tickets/${ticketId}`),
+  toKb: (id: number | string) => http.post(`/problems/${id}/to-kb`),
+}
+
 // ---------- 全局搜索 ----------
 export const searchApi = {
   search: (keyword: string) => http.get('/search', { params: { keyword } }),

@@ -158,6 +158,22 @@ export const approvalApi = {
   withdraw: (id: number | string) => http.post(`/approvals/${id}/withdraw`),
 }
 
+// ---------- CMDB 配置项（v3.0） ----------
+export const cmdbApi = {
+  page: (params: any) => http.get('/cmdb', { params }),
+  stats: () => http.get('/cmdb/stats'),
+  create: (data: any) => http.post('/cmdb', data),
+  detail: (id: number | string) => http.get(`/cmdb/${id}`),
+  update: (id: number | string, data: any) => http.put(`/cmdb/${id}`, data),
+  remove: (id: number | string) => http.delete(`/cmdb/${id}`),
+  addRelation: (id: number | string, data: any) => http.post(`/cmdb/${id}/relations`, data),
+  removeRelation: (relationId: number) => http.delete(`/cmdb/relations/${relationId}`),
+  impact: (id: number | string) => http.get(`/cmdb/${id}/impact`),
+  byBiz: (bizType: string, bizId: number | string) => http.get('/cmdb/by-biz', { params: { bizType, bizId } }),
+  link: (data: any) => http.post('/cmdb/links', data),
+  unlink: (params: any) => http.delete('/cmdb/links', { params }),
+}
+
 // ---------- 全局搜索 ----------
 export const searchApi = {
   search: (keyword: string) => http.get('/search', { params: { keyword } }),

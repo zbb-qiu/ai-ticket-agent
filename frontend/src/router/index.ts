@@ -69,6 +69,18 @@ const routes = [
         meta: { title: '审批中心', icon: 'AuditOutlined', perms: ['approval:view'] },
       },
       {
+        path: 'cmdb',
+        name: 'Cmdb',
+        component: () => import('@/views/Cmdb.vue'),
+        meta: { title: '配置项 CMDB', icon: 'DatabaseOutlined', perms: ['cmdb:view'] },
+      },
+      {
+        path: 'cmdb/:id',
+        name: 'CmdbDetail',
+        component: () => import('@/views/CmdbDetail.vue'),
+        meta: { title: '配置项详情', hidden: true, activeMenu: '/cmdb' },
+      },
+      {
         path: 'ai',
         name: 'AiAssistant',
         component: () => import('@/views/AiAssistant.vue'),

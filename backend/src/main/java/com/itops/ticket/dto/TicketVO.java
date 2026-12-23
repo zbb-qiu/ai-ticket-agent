@@ -49,4 +49,15 @@ public class TicketVO {
 
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime updateTime;
+
+    /** v3.0：服务目录来源、动态表单值、父子/合并/告警去重字段 */
+    private Long catalogId;
+
+    private String formData;
+
+    private Long parentId;
+
+    private Long mergeIntoId;
+
+    private String alertKey;
 }

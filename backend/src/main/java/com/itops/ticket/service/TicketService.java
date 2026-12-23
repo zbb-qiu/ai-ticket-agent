@@ -7,6 +7,7 @@ import com.itops.ticket.ai.AgentClient;
 import com.itops.ticket.ai.ClassifyProducer;
 import com.itops.ticket.ai.ClassifyResult;
 import com.itops.ticket.cache.TicketCache;
+import com.itops.ticket.catalog.ServiceCatalogService;
 import com.itops.ticket.common.BusinessException;
 import com.itops.ticket.common.PageResult;
 import com.itops.ticket.common.ResultCode;
@@ -85,6 +86,7 @@ public class TicketService {
     private final NotificationService notificationService;
     private final AuditService auditService;
     private final StatsService statsService;
+    private final ServiceCatalogService serviceCatalogService;
     /** 测试环境 app.rocketmq.enabled=false 时该 Bean 不存在，用 ObjectProvider 容错 */
     private final ObjectProvider<ClassifyProducer> classifyProducerProvider;
 
@@ -92,17 +94,32 @@ public class TicketService {
 
     @Transactional
     public TicketDetailVO create(TicketCreateRequest request, LoginUser operator) {
-        if (request.getGroupId() != null) {
-            requireDept(request.getGroupId());
-        }
         LocalDateTime now = LocalDateTime.now();
         Ticket ticket = new Ticket();
-        ticket.setTitle(request.getTitle().trim());
-        ticket.setDescription(request.getDescription().trim());
-        ticket.setPriority(request.getPriority());
+        if (request.getCatalogId() != null) {
+            // 服务目录提单：按 formSchema 校验动态表单，并填充标题/优先级/处理组
+            serviceCatalogService.applyCatalog(ticket, request, operator);
+        } else {
+            // DTO 已放宽注解以兼容目录提单，普通提单在此补齐必填校验，保证两条路径都受控
+            if (!StringUtils.hasText(request.getTitle())) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "标题不能为空");
+            }
+            if (!StringUtils.hasText(request.getDescription())) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "问题描述不能为空");
+            }
+            if (request.getPriority() == null) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "优先级不能为空");
+            }
+            ticket.setTitle(request.getTitle().trim());
+            ticket.setDescription(request.getDescription().trim());
+            ticket.setPriority(request.getPriority());
+            ticket.setGroupId(request.getGroupId());
+        }
+        if (ticket.getGroupId() != null) {
+            requireDept(ticket.getGroupId());
+        }
         ticket.setStatus(TicketStatus.PENDING.getCode());
         ticket.setCreatorId(operator.getId());
-        ticket.setGroupId(request.getGroupId());
         ticket.setReopenCount(0);
         ticket.setSource(StringUtils.hasText(request.getSource()) ? request.getSource().trim().toUpperCase() : "WEB");
         ticket.setCreateTime(now);
@@ -368,6 +385,7 @@ public class TicketService {
 
         TicketDetailVO vo = new TicketDetailVO();
         fill(vo, ticket, usernames, loadGroupNames(ticket.getGroupId()));
+        vo.setCatalogName(serviceCatalogService.nameOf(ticket.getCatalogId()));
         vo.setLogs(logs.stream().map(op -> {
             OperationLogVO logVO = new OperationLogVO();
             logVO.setId(op.getId());

@@ -174,6 +174,17 @@ export const cmdbApi = {
   unlink: (params: any) => http.delete('/cmdb/links', { params }),
 }
 
+// ---------- 服务目录（v3.0） ----------
+export const catalogApi = {
+  list: (category?: string) => http.get('/catalog', { params: { category } }),
+  detail: (id: number | string) => http.get(`/catalog/${id}`),
+  manageList: () => http.get('/catalog/manage/list'),
+  create: (data: any) => http.post('/catalog/manage', data),
+  update: (id: number | string, data: any) => http.put(`/catalog/manage/${id}`, data),
+  setStatus: (id: number | string, enabled: boolean) => http.put(`/catalog/manage/${id}/status`, { enabled }),
+  remove: (id: number | string) => http.delete(`/catalog/manage/${id}`),
+}
+
 // ---------- 全局搜索 ----------
 export const searchApi = {
   search: (keyword: string) => http.get('/search', { params: { keyword } }),

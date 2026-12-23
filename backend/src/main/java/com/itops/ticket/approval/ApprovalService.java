@@ -24,6 +24,7 @@ import com.itops.ticket.mapper.UserMapper;
 import com.itops.ticket.security.LoginUser;
 import com.itops.ticket.service.NotificationService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -51,7 +52,11 @@ public class ApprovalService {
     private final UserMapper userMapper;
     private final DepartmentMapper departmentMapper;
     private final NotificationService notificationService;
-    private final List<ApprovalCallback> callbacks;
+    /**
+     * 用 ObjectProvider 延迟解析回调实现：ChangeService 依赖 ApprovalService，
+     * 若在此直接注入 List<ApprovalCallback> 会形成构造期循环依赖。
+     */
+    private final ObjectProvider<ApprovalCallback> callbacks;
 
     // ==================== 模板管理 ====================
 
@@ -489,7 +494,7 @@ public class ApprovalService {
     }
 
     private void fireCallback(String bizType, Long bizId, Boolean approved) {
-        for (ApprovalCallback callback : callbacks) {
+        for (ApprovalCallback callback : callbacks.orderedStream().toList()) {
             if (callback.bizType().equalsIgnoreCase(bizType)) {
                 if (approved == null) {
                     callback.onWithdrawn(bizId);

@@ -14,4 +14,7 @@ public class TicketDetailVO extends TicketVO {
 
     /** 附件列表（阶段 2 接入 MinIO 后填充） */
     private List<AttachmentVO> attachments;
+
+    /** v3：服务目录名称（catalogId 非空时填充，便于详情页展示来源） */
+    private String catalogName;
 }

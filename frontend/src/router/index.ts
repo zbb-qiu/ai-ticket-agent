@@ -81,6 +81,12 @@ const routes = [
         meta: { title: '配置项详情', hidden: true, activeMenu: '/cmdb' },
       },
       {
+        path: 'catalog',
+        name: 'Catalog',
+        component: () => import('@/views/Catalog.vue'),
+        meta: { title: '服务目录', icon: 'AppstoreOutlined', perms: ['catalog:view'] },
+      },
+      {
         path: 'ai',
         name: 'AiAssistant',
         component: () => import('@/views/AiAssistant.vue'),

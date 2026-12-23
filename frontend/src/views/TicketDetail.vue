@@ -14,6 +14,7 @@
               <a-tag v-if="ticket.category" color="geekblue">{{ ticket.category }}</a-tag>
               <a-tag :color="slaMeta(ticket.slaStatus).color">SLA {{ slaMeta(ticket.slaStatus).label }}</a-tag>
               <a-tag v-if="ticket.source === 'AI'" color="purple">AI 来源</a-tag>
+              <a-tag v-if="ticket.catalogName" color="cyan">服务目录：{{ ticket.catalogName }}</a-tag>
             </a-space>
           </div>
         </div>
@@ -158,6 +159,7 @@
               <a-descriptions-item label="解决时间">{{ formatTime(ticket.resolvedTime) }}</a-descriptions-item>
               <a-descriptions-item label="重开次数">{{ ticket.reopenCount ?? 0 }}</a-descriptions-item>
               <a-descriptions-item label="来源">{{ ticket.source || 'WEB' }}</a-descriptions-item>
+              <a-descriptions-item v-if="ticket.catalogName" label="服务目录">{{ ticket.catalogName }}</a-descriptions-item>
             </a-descriptions>
           </a-card>
 

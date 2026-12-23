@@ -71,6 +71,21 @@ public class Ticket {
     /** AI 分类置信度 0~1 */
     private Double categoryConfidence;
 
+    /** 服务目录项 ID（动态表单提单，普通工单为空） */
+    private Long catalogId;
+
+    /** 服务目录动态表单填写值（JSON 文本） */
+    private String formData;
+
+    /** 父工单 ID（子任务） */
+    private Long parentId;
+
+    /** 被合并到的主工单 ID */
+    private Long mergeIntoId;
+
+    /** 告警去重键 alertname|instance */
+    private String alertKey;
+
     private LocalDateTime createTime;
 
     private LocalDateTime updateTime;

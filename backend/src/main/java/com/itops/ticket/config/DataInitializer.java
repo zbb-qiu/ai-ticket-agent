@@ -2,12 +2,18 @@ package com.itops.ticket.config;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.itops.ticket.entity.ApprovalTemplate;
+import com.itops.ticket.entity.ApprovalTemplateNode;
+import com.itops.ticket.entity.CategorySkill;
 import com.itops.ticket.entity.Department;
 import com.itops.ticket.entity.SysPermission;
 import com.itops.ticket.entity.SysRole;
 import com.itops.ticket.entity.TicketSlaPolicy;
 import com.itops.ticket.entity.User;
 import com.itops.ticket.enums.Role;
+import com.itops.ticket.mapper.ApprovalTemplateMapper;
+import com.itops.ticket.mapper.ApprovalTemplateNodeMapper;
+import com.itops.ticket.mapper.CategorySkillMapper;
 import com.itops.ticket.mapper.DepartmentMapper;
 import com.itops.ticket.mapper.SysPermissionMapper;
 import com.itops.ticket.mapper.SysRoleMapper;
@@ -44,6 +50,9 @@ public class DataInitializer implements ApplicationRunner {
     private final SysPermissionMapper permissionMapper;
     private final SysRolePermissionMapper rolePermissionMapper;
     private final TicketSlaPolicyMapper slaPolicyMapper;
+    private final ApprovalTemplateMapper approvalTemplateMapper;
+    private final ApprovalTemplateNodeMapper approvalTemplateNodeMapper;
+    private final CategorySkillMapper categorySkillMapper;
     private final PasswordEncoder passwordEncoder;
 
     @Override
@@ -53,6 +62,61 @@ public class DataInitializer implements ApplicationRunner {
         seedSlaPolicies();
         seedUsers(depts);
         fillMissingUserFields();
+        seedApprovalTemplates();
+        seedCategorySkills();
+    }
+
+    /** v3 审批模板：标准（1 级）与普通（2 级）变更审批，按名称幂等 */
+    private void seedApprovalTemplates() {
+        createTemplateIfAbsent("变更标准审批", "CHANGE", "紧急变更简化审批：直属主管 1 级审批",
+                new Object[][]{{1, "直属主管审批", "LEADER", null}});
+        createTemplateIfAbsent("变更普通审批", "CHANGE", "普通/标准变更：直属主管 → 管理员 2 级审批",
+                new Object[][]{{1, "直属主管审批", "LEADER", null}, {2, "管理员审批", "ROLE", "ADMIN"}});
+    }
+
+    private void createTemplateIfAbsent(String name, String bizType, String description, Object[][] nodes) {
+        Long exists = approvalTemplateMapper.selectCount(new LambdaQueryWrapper<ApprovalTemplate>()
+                .eq(ApprovalTemplate::getName, name));
+        if (exists != null && exists > 0) {
+            return;
+        }
+        ApprovalTemplate template = new ApprovalTemplate();
+        template.setName(name);
+        template.setBizType(bizType);
+        template.setDescription(description);
+        template.setEnabled(1);
+        approvalTemplateMapper.insert(template);
+        for (Object[] nodeDef : nodes) {
+            ApprovalTemplateNode node = new ApprovalTemplateNode();
+            node.setTemplateId(template.getId());
+            node.setNodeNo((Integer) nodeDef[0]);
+            node.setNodeName((String) nodeDef[1]);
+            node.setApproverType((String) nodeDef[2]);
+            node.setApproverValue((String) nodeDef[3]);
+            approvalTemplateNodeMapper.insert(node);
+        }
+    }
+
+    /** v3 分类-技能映射：智能派单按工单分类匹配技能（表为空时写入一次） */
+    private void seedCategorySkills() {
+        Long count = categorySkillMapper.selectCount(null);
+        if (count != null && count > 0) {
+            return;
+        }
+        String[][] defs = {
+                {"网络", "NETWORK"}, {"VPN", "NETWORK"}, {"账号权限", "ACCOUNT"},
+                {"办公软件", "OFFICE_SOFTWARE"}, {"终端", "ENDPOINT"}, {"硬件", "ENDPOINT"},
+                {"数据库", "DB"}
+        };
+        for (String[] def : defs) {
+            CategorySkill skill = new CategorySkill();
+            skill.setCategory(def[0]);
+            skill.setSkillCode(def[1]);
+            try {
+                categorySkillMapper.insert(skill);
+            } catch (DuplicateKeyException ignored) {
+            }
+        }
     }
 
     private Map<String, Long> seedDepartments() {
@@ -117,11 +181,28 @@ public class DataInitializer implements ApplicationRunner {
                 } catch (DuplicateKeyException ignored) {
                 }
             }
+        } else {
+            // v3 增量：老库已有 23 个权限点，按 code 补齐新增权限点（不删除已有数据，保留用户自定义）
+            for (PermCatalog.Perm perm : PermCatalog.ALL) {
+                if (permissionMapper.selectById(perm.code()) == null) {
+                    SysPermission entity = new SysPermission();
+                    entity.setCode(perm.code());
+                    entity.setName(perm.name());
+                    entity.setModule(perm.module());
+                    entity.setDescription(perm.description());
+                    try {
+                        permissionMapper.insert(entity);
+                    } catch (DuplicateKeyException ignored) {
+                    }
+                }
+            }
         }
 
+        // 角色默认授权：只补缺失的权限点，不覆盖管理员在页面上做过的调整
         PermCatalog.DEFAULT_ROLE_PERMS.forEach((roleCode, perms) -> {
-            if (rolePermissionMapper.selectPermsByRole(roleCode).isEmpty()) {
-                for (String perm : perms) {
+            java.util.Set<String> existing = new java.util.HashSet<>(rolePermissionMapper.selectPermsByRole(roleCode));
+            for (String perm : perms) {
+                if (!existing.contains(perm)) {
                     try {
                         rolePermissionMapper.insertOne(roleCode, perm);
                     } catch (DuplicateKeyException ignored) {

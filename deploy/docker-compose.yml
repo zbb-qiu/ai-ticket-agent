@@ -21,9 +21,10 @@ services:
       - "${MYSQL_HOST_PORT:-13306}:3306"
     volumes:
       - mysql-data:/var/lib/mysql
-      # 仅在数据卷为空（首次启动）时自动执行：01 为 v1 基础表，02 为 v2 增量迁移（幂等）
+      # 仅在数据卷为空（首次启动）时自动执行：01 为 v1 基础表，02 为 v2 增量迁移，03 为 v3 业务扩展（均幂等）
       - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
       - ./migration_v2.sql:/docker-entrypoint-initdb.d/02-migration_v2.sql:ro
+      - ./migration_v3.sql:/docker-entrypoint-initdb.d/03-migration_v3.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
       interval: 10s

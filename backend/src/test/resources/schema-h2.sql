@@ -204,3 +204,234 @@ CREATE TABLE ai_invocation_log (
     ref_id            VARCHAR(64),
     create_time       DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ===================== v3.0 业务扩展 =====================
+ALTER TABLE ticket ADD COLUMN catalog_id BIGINT;
+ALTER TABLE ticket ADD COLUMN form_data CLOB;
+ALTER TABLE ticket ADD COLUMN parent_id BIGINT;
+ALTER TABLE ticket ADD COLUMN merge_into_id BIGINT;
+ALTER TABLE ticket ADD COLUMN alert_key VARCHAR(200);
+ALTER TABLE kb_document ADD COLUMN review_status TINYINT NOT NULL DEFAULT 1;
+ALTER TABLE kb_document ADD COLUMN source_type VARCHAR(32) NOT NULL DEFAULT 'MANUAL';
+ALTER TABLE kb_document ADD COLUMN source_id BIGINT;
+ALTER TABLE kb_document ADD COLUMN reviewer_id BIGINT;
+ALTER TABLE kb_document ADD COLUMN review_remark VARCHAR(500);
+
+CREATE TABLE problem (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    code VARCHAR(32) NOT NULL,
+    title VARCHAR(200) NOT NULL,
+    description CLOB NOT NULL,
+    priority TINYINT NOT NULL DEFAULT 1,
+    category VARCHAR(50),
+    status TINYINT NOT NULL DEFAULT 0,
+    root_cause CLOB,
+    workaround CLOB,
+    is_known_error TINYINT NOT NULL DEFAULT 0,
+    assignee_id BIGINT,
+    creator_id BIGINT NOT NULL,
+    resolved_time DATETIME,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_problem_code UNIQUE (code)
+);
+
+CREATE TABLE problem_ticket (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    problem_id BIGINT NOT NULL,
+    ticket_id BIGINT NOT NULL,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_pt UNIQUE (problem_id, ticket_id)
+);
+
+CREATE TABLE approval_template (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    biz_type VARCHAR(32) NOT NULL,
+    description VARCHAR(255),
+    enabled TINYINT NOT NULL DEFAULT 1,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE approval_template_node (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    template_id BIGINT NOT NULL,
+    node_no INT NOT NULL,
+    node_name VARCHAR(64) NOT NULL,
+    approver_type VARCHAR(16) NOT NULL,
+    approver_value VARCHAR(64),
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_atn UNIQUE (template_id, node_no)
+);
+
+CREATE TABLE approval_instance (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    template_id BIGINT NOT NULL,
+    biz_type VARCHAR(32) NOT NULL,
+    biz_id BIGINT NOT NULL,
+    title VARCHAR(200) NOT NULL,
+    status TINYINT NOT NULL DEFAULT 0,
+    current_node_no INT NOT NULL DEFAULT 1,
+    applicant_id BIGINT NOT NULL,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE approval_task (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    instance_id BIGINT NOT NULL,
+    node_no INT NOT NULL,
+    node_name VARCHAR(64) NOT NULL,
+    approver_id BIGINT NOT NULL,
+    status TINYINT NOT NULL DEFAULT 0,
+    comment VARCHAR(500),
+    handled_time DATETIME,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE approval_record (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    instance_id BIGINT NOT NULL,
+    task_id BIGINT,
+    approver_id BIGINT,
+    approver_name VARCHAR(64),
+    action VARCHAR(16) NOT NULL,
+    comment VARCHAR(500),
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE change_request (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    code VARCHAR(32) NOT NULL,
+    title VARCHAR(200) NOT NULL,
+    description CLOB NOT NULL,
+    change_type TINYINT NOT NULL DEFAULT 1,
+    risk_level TINYINT NOT NULL DEFAULT 1,
+    status TINYINT NOT NULL DEFAULT 0,
+    plan CLOB,
+    rollback_plan CLOB,
+    window_start DATETIME,
+    window_end DATETIME,
+    applicant_id BIGINT NOT NULL,
+    implementer_id BIGINT,
+    approval_instance_id BIGINT,
+    result_remark VARCHAR(500),
+    finish_time DATETIME,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_change_code UNIQUE (code)
+);
+
+CREATE TABLE ci_item (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    ci_code VARCHAR(64) NOT NULL,
+    name VARCHAR(128) NOT NULL,
+    ci_type VARCHAR(16) NOT NULL,
+    env TINYINT NOT NULL DEFAULT 0,
+    status TINYINT NOT NULL DEFAULT 0,
+    owner_id BIGINT,
+    dept_id BIGINT,
+    location VARCHAR(128),
+    ip VARCHAR(64),
+    spec VARCHAR(255),
+    description VARCHAR(500),
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_ci_code UNIQUE (ci_code)
+);
+
+CREATE TABLE ci_relation (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    source_ci_id BIGINT NOT NULL,
+    target_ci_id BIGINT NOT NULL,
+    relation_type TINYINT NOT NULL DEFAULT 0,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_ci_rel UNIQUE (source_ci_id, target_ci_id, relation_type)
+);
+
+CREATE TABLE ci_link (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    ci_id BIGINT NOT NULL,
+    biz_type VARCHAR(16) NOT NULL,
+    biz_id BIGINT NOT NULL,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_ci_link UNIQUE (ci_id, biz_type, biz_id)
+);
+
+CREATE TABLE service_catalog (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    category VARCHAR(32) NOT NULL DEFAULT '其他',
+    description VARCHAR(255),
+    form_schema CLOB,
+    default_priority TINYINT NOT NULL DEFAULT 1,
+    default_group_id BIGINT,
+    enabled TINYINT NOT NULL DEFAULT 1,
+    sort INT NOT NULL DEFAULT 0,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE automation_rule (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    description VARCHAR(255),
+    trigger_event VARCHAR(32) NOT NULL,
+    conditions CLOB,
+    actions CLOB,
+    priority INT NOT NULL DEFAULT 100,
+    enabled TINYINT NOT NULL DEFAULT 1,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE automation_log (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    rule_id BIGINT NOT NULL,
+    rule_name VARCHAR(100),
+    ticket_id BIGINT NOT NULL,
+    trigger_event VARCHAR(32) NOT NULL,
+    matched TINYINT NOT NULL DEFAULT 1,
+    action_result VARCHAR(500),
+    success TINYINT NOT NULL DEFAULT 1,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_auto_log UNIQUE (rule_id, ticket_id, trigger_event)
+);
+
+CREATE TABLE user_skill (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    skill_code VARCHAR(32) NOT NULL,
+    skill_name VARCHAR(64),
+    level TINYINT NOT NULL DEFAULT 1,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_user_skill UNIQUE (user_id, skill_code)
+);
+
+CREATE TABLE oncall_schedule (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    dept_id BIGINT NOT NULL,
+    start_date DATE NOT NULL,
+    end_date DATE NOT NULL,
+    primary_user_id BIGINT NOT NULL,
+    backup_user_id BIGINT,
+    remark VARCHAR(255),
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE category_skill (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    category VARCHAR(50) NOT NULL,
+    skill_code VARCHAR(32) NOT NULL,
+    CONSTRAINT uk_category_skill UNIQUE (category, skill_code)
+);
+
+CREATE TABLE ticket_relation (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    ticket_id BIGINT NOT NULL,
+    related_ticket_id BIGINT NOT NULL,
+    relation_type TINYINT NOT NULL DEFAULT 0,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_ticket_rel UNIQUE (ticket_id, related_ticket_id, relation_type)
+);

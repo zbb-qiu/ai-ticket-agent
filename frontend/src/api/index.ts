@@ -129,6 +129,35 @@ export const problemApi = {
   toKb: (id: number | string) => http.post(`/problems/${id}/to-kb`),
 }
 
+// ---------- 变更管理（v3.0） ----------
+export const changeApi = {
+  page: (params: any) => http.get('/changes', { params }),
+  create: (data: any) => http.post('/changes', data),
+  detail: (id: number | string) => http.get(`/changes/${id}`),
+  update: (id: number | string, data: any) => http.put(`/changes/${id}`, data),
+  submit: (id: number | string, templateId: number) => http.post(`/changes/${id}/submit`, { templateId }),
+  start: (id: number | string) => http.post(`/changes/${id}/start`),
+  complete: (id: number | string, resultRemark: string) => http.post(`/changes/${id}/complete`, { resultRemark }),
+  cancel: (id: number | string, remark?: string) => http.post(`/changes/${id}/cancel`, { remark }),
+  replaceCis: (id: number | string, ciIds: number[]) => http.post(`/changes/${id}/cis`, { ciIds }),
+  removeCi: (id: number | string, ciId: number) => http.delete(`/changes/${id}/cis/${ciId}`),
+}
+
+// ---------- 审批中心（v3.0） ----------
+export const approvalApi = {
+  templates: (bizType?: string) => http.get('/approval/templates', { params: { bizType } }),
+  templateDetail: (id: number) => http.get(`/approval/templates/${id}`),
+  createTemplate: (data: any) => http.post('/approval/templates', data),
+  updateTemplate: (id: number, data: any) => http.put(`/approval/templates/${id}`, data),
+  setTemplateStatus: (id: number, enabled: boolean) => http.put(`/approval/templates/${id}/status`, { enabled }),
+  todo: (params: any) => http.get('/approvals/todo', { params }),
+  mine: (params: any) => http.get('/approvals/mine', { params }),
+  detail: (id: number | string) => http.get(`/approvals/${id}`),
+  approve: (id: number | string, comment?: string) => http.post(`/approvals/${id}/approve`, { comment }),
+  reject: (id: number | string, comment?: string) => http.post(`/approvals/${id}/reject`, { comment }),
+  withdraw: (id: number | string) => http.post(`/approvals/${id}/withdraw`),
+}
+
 // ---------- 全局搜索 ----------
 export const searchApi = {
   search: (keyword: string) => http.get('/search', { params: { keyword } }),

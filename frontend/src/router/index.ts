@@ -51,6 +51,24 @@ const routes = [
         meta: { title: '问题详情', hidden: true, activeMenu: '/problems' },
       },
       {
+        path: 'changes',
+        name: 'Changes',
+        component: () => import('@/views/ChangeList.vue'),
+        meta: { title: '变更管理', icon: 'SwapOutlined', perms: ['change:view'] },
+      },
+      {
+        path: 'changes/:id',
+        name: 'ChangeDetail',
+        component: () => import('@/views/ChangeDetail.vue'),
+        meta: { title: '变更详情', hidden: true, activeMenu: '/changes' },
+      },
+      {
+        path: 'approvals',
+        name: 'Approvals',
+        component: () => import('@/views/ApprovalCenter.vue'),
+        meta: { title: '审批中心', icon: 'AuditOutlined', perms: ['approval:view'] },
+      },
+      {
         path: 'ai',
         name: 'AiAssistant',
         component: () => import('@/views/AiAssistant.vue'),

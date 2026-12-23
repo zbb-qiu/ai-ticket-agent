@@ -14,7 +14,10 @@
               <a-tag v-if="ticket.category" color="geekblue">{{ ticket.category }}</a-tag>
               <a-tag :color="slaMeta(ticket.slaStatus).color">SLA {{ slaMeta(ticket.slaStatus).label }}</a-tag>
               <a-tag v-if="ticket.source === 'AI'" color="purple">AI 来源</a-tag>
+              <a-tag v-if="ticket.source === 'ALERT'" color="red">监控告警</a-tag>
               <a-tag v-if="ticket.catalogName" color="cyan">服务目录：{{ ticket.catalogName }}</a-tag>
+              <a-tag v-if="ticket.parentId" color="blue">子任务（父单 #{{ ticket.parentId }}）</a-tag>
+              <a-tag v-if="ticket.mergeIntoId" color="default">已合并至 #{{ ticket.mergeIntoId }}</a-tag>
             </a-space>
           </div>
         </div>
@@ -31,6 +34,10 @@
         <a-button v-if="canClose" @click="openAction('close')">{{ ticket.status === 0 ? '取消工单' : '关闭工单' }}</a-button>
         <a-button v-if="canReopen" @click="openAction('reopen')"><RollbackOutlined /> 重开</a-button>
         <a-button v-if="canRate" type="primary" ghost @click="openAction('rate')"><StarOutlined /> 评价</a-button>
+        <a-button v-if="canAutoAssign" :loading="acting" @click="onAutoAssign">
+          <ThunderboltOutlined /> 智能派单
+        </a-button>
+        <a-button v-if="canToKb" :loading="toKbLoading" @click="onToKb"><BookOutlined /> 沉淀为知识</a-button>
         <a-button v-if="canClassify" :loading="classifying" @click="onClassify"><RobotOutlined /> AI 重新分类</a-button>
       </a-space>
     </div>
@@ -232,6 +239,75 @@
               点击上方按钮，AI 会结合知识库与历史工单给出辅助结论。
             </div>
           </a-card>
+
+          <!-- 关联、子任务与合并（v3.1） -->
+          <a-card :bordered="false" title="关联与子任务" style="margin-bottom: 16px">
+            <template #extra>
+              <a-space v-if="canLink && !ticket.mergeIntoId">
+                <a-button size="small" @click="openRelationModal"><LinkOutlined /> 添加关联</a-button>
+                <a-button size="small" @click="openChildModal"><PlusOutlined /> 创建子任务</a-button>
+                <a-button size="small" danger @click="openMergeModal"><MergeCellsOutlined /> 合并</a-button>
+              </a-space>
+            </template>
+
+            <a-alert
+              v-if="relations.mergedInto"
+              type="warning"
+              show-icon
+              style="margin-bottom: 12px"
+              :message="`该工单已合并至 #${relations.mergedInto.id}「${relations.mergedInto.title}」，仅可查看与评价`"
+            >
+              <template #action>
+                <a-button size="small" type="link" @click="goTicket(relations.mergedInto.id)">查看主单</a-button>
+              </template>
+            </a-alert>
+
+            <div v-if="(relations.mergedFrom || []).length" style="margin-bottom: 12px">
+              <span class="text-muted" style="font-size: 12px">已合并到本单的重复工单：</span>
+              <a-tag v-for="m in relations.mergedFrom" :key="m.id" style="cursor: pointer" @click="goTicket(m.id)">
+                #{{ m.id }} {{ m.title }}
+              </a-tag>
+            </div>
+
+            <div class="section-title" style="margin-bottom: 8px">关联工单（{{ (relations.relations || []).length }}）</div>
+            <a-empty v-if="!(relations.relations || []).length" description="暂无关联工单" :image-style="{ height: '36px' }" />
+            <div v-for="r in relations.relations || []" :key="r.id" class="rel-item">
+              <a-tag :color="r.direction === 'OUT' ? 'blue' : 'purple'">{{ r.direction === 'OUT' ? '本单关联' : '被关联' }}</a-tag>
+              <a-tag>{{ r.relationTypeName }}</a-tag>
+              <a class="clickable" @click="goTicket(r.relatedTicketId)">#{{ r.relatedTicketId }} {{ r.title }}</a>
+              <a-tag :color="statusMeta(r.status).color" style="margin-left: 6px">{{ r.statusName }}</a-tag>
+              <a-button v-if="canLink && r.direction === 'OUT'" type="link" size="small" danger @click="onRemoveRelation(r)">取消关联</a-button>
+            </div>
+
+            <div class="section-title" style="margin: 16px 0 8px">
+              子任务（{{ relations.childrenDone || 0 }}/{{ relations.childrenTotal || 0 }} 已完成）
+            </div>
+            <a-progress
+              v-if="(relations.childrenTotal || 0) > 0"
+              :percent="Math.round(((relations.childrenDone || 0) * 100) / relations.childrenTotal)"
+              size="small"
+              style="margin-bottom: 8px"
+            />
+            <a-empty v-if="!(relations.children || []).length" description="暂无子任务" :image-style="{ height: '36px' }" />
+            <div v-for="c in relations.children || []" :key="c.id" class="rel-item">
+              <a-tag :color="statusMeta(c.status).color">{{ c.statusName }}</a-tag>
+              <a class="clickable" @click="goTicket(c.id)">#{{ c.id }} {{ c.title }}</a>
+              <span class="text-muted" style="font-size: 12px; margin-left: 8px">
+                {{ c.handlerName ? `处理人：${c.handlerName}` : '未指派' }}
+              </span>
+            </div>
+          </a-card>
+
+          <!-- 自动化执行记录（v3.1） -->
+          <a-card v-if="userStore.hasPerm('automation:view')" :bordered="false" title="自动化执行记录" style="margin-bottom: 16px">
+            <a-empty v-if="!autoLogs.length" description="暂无自动化执行记录" :image-style="{ height: '36px' }" />
+            <div v-for="l in autoLogs" :key="l.id" class="rel-item">
+              <a-tag :color="l.success === 1 ? 'green' : 'red'">{{ l.success === 1 ? '成功' : '失败' }}</a-tag>
+              <span style="font-weight: 500">{{ l.ruleName }}</span>
+              <span class="text-muted" style="font-size: 12px; margin-left: 8px">{{ l.actionResult }}</span>
+              <span class="text-muted" style="font-size: 12px; margin-left: 8px">{{ formatTime(l.createTime, 'MM-DD HH:mm') }}</span>
+            </div>
+          </a-card>
         </a-col>
       </a-row>
     </a-spin>
@@ -284,6 +360,68 @@
         </a-form-item>
       </a-form>
     </a-modal>
+
+    <!-- 添加关联 -->
+    <a-modal v-model:open="relationOpen" title="添加关联工单" :confirm-loading="relSaving" @ok="submitRelation">
+      <a-form layout="vertical">
+        <a-form-item label="关联工单 ID" required>
+          <a-input-number v-model:value="relationForm.relatedTicketId" :min="1" style="width: 100%" placeholder="输入要关联的工单 ID" />
+        </a-form-item>
+        <a-form-item label="关联类型">
+          <a-select v-model:value="relationForm.relationType">
+            <a-select-option :value="0">相关关联</a-select-option>
+            <a-select-option :value="1">重复工单</a-select-option>
+            <a-select-option :value="2">被阻塞</a-select-option>
+          </a-select>
+        </a-form-item>
+      </a-form>
+    </a-modal>
+
+    <!-- 创建子任务 -->
+    <a-modal v-model:open="childOpen" title="创建子任务" :confirm-loading="childSaving" @ok="submitChild">
+      <a-form layout="vertical">
+        <a-form-item label="子任务标题" required>
+          <a-input v-model:value="childForm.title" :maxlength="200" placeholder="例如：为新员工开通 VPN 账号" />
+        </a-form-item>
+        <a-form-item label="子任务描述" required>
+          <a-textarea v-model:value="childForm.description" :rows="3" placeholder="说明子任务的具体要求" />
+        </a-form-item>
+        <a-row :gutter="16">
+          <a-col :span="12">
+            <a-form-item label="优先级">
+              <a-select v-model:value="childForm.priority">
+                <a-select-option v-for="p in PRIORITY_OPTIONS" :key="p.value" :value="p.value">{{ p.label }}</a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+          <a-col :span="12">
+            <a-form-item label="指派工程师（可选）">
+              <a-select v-model:value="childForm.handlerId" allow-clear placeholder="不选则进入抢单池">
+                <a-select-option v-for="u in engineers" :key="u.id" :value="u.id">{{ u.nickname || u.username }}</a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+        </a-row>
+      </a-form>
+    </a-modal>
+
+    <!-- 合并工单 -->
+    <a-modal v-model:open="mergeOpen" title="合并到主工单" :confirm-loading="mergeSaving" ok-text="确认合并" @ok="submitMerge">
+      <a-alert
+        type="warning"
+        show-icon
+        style="margin-bottom: 12px"
+        message="合并后本单将关闭并指向主工单，仅保留查看与评价操作，请确认目标主工单。"
+      />
+      <a-form layout="vertical">
+        <a-form-item label="目标主工单 ID" required>
+          <a-input-number v-model:value="mergeForm.targetTicketId" :min="1" style="width: 100%" placeholder="输入主工单 ID" />
+        </a-form-item>
+        <a-form-item label="合并说明">
+          <a-textarea v-model:value="mergeForm.remark" :rows="2" placeholder="例如：与主单为同一故障，合并跟踪" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
   </div>
 </template>
 
@@ -310,10 +448,15 @@ import {
   HistoryOutlined,
   FileTextOutlined,
   EditOutlined,
+  BookOutlined,
+  LinkOutlined,
+  PlusOutlined,
+  MergeCellsOutlined,
 } from '@ant-design/icons-vue'
 import { useUserStore } from '@/stores/user'
-import { deptApi, ticketApi, userApi } from '@/api'
+import { automationApi, deptApi, ticketApi, userApi } from '@/api'
 import {
+  PRIORITY_OPTIONS,
   formatTime,
   percent,
   priorityMeta,
@@ -391,17 +534,177 @@ const canClassify = computed(
 const canUpload = computed(
   () => isManager.value || isCreator.value || isHandler.value
 )
+// v3.1：智能派单（待处理/处理中且未合并）、沉淀知识、关联操作
+const canAutoAssign = computed(
+  () =>
+    [0, 1].includes(ticket.value?.status) &&
+    !ticket.value?.mergeIntoId &&
+    (userStore.hasPerm('ticket:assign') || userStore.hasPerm('automation:manage'))
+)
+const canToKb = computed(() => !!ticket.value && userStore.hasPerm('kb:review'))
+const canLink = computed(() => !!ticket.value && !ticket.value.mergeIntoId && userStore.hasPerm('ticket:link'))
+
+const relations = ref<any>({})
+const autoLogs = ref<any[]>([])
+const toKbLoading = ref(false)
 
 // ---------- 数据加载 ----------
 async function load() {
   if (!ticketId.value) return
   loading.value = true
   try {
-    const [detail, cmts] = await Promise.all([ticketApi.detail(ticketId.value), ticketApi.comments(ticketId.value)])
+    const [detail, cmts, rel] = await Promise.all([
+      ticketApi.detail(ticketId.value),
+      ticketApi.comments(ticketId.value),
+      ticketApi.relations(ticketId.value),
+    ])
     ticket.value = detail
     comments.value = cmts || []
+    relations.value = rel || {}
+    if (userStore.hasPerm('automation:view')) {
+      loadAutoLogs()
+    }
   } finally {
     loading.value = false
+  }
+}
+
+async function loadAutoLogs() {
+  try {
+    const res: any = await automationApi.logs({ ticketId: ticketId.value, page: 1, size: 10 })
+    autoLogs.value = res.records || []
+  } catch (e) {
+    autoLogs.value = []
+  }
+}
+
+async function onAutoAssign() {
+  acting.value = true
+  try {
+    const res: any = await ticketApi.autoAssign(ticketId.value)
+    message.success(`已派单给 ${res.handlerName}（${res.reason}）`)
+    await load()
+  } finally {
+    acting.value = false
+  }
+}
+
+async function onToKb() {
+  toKbLoading.value = true
+  try {
+    const res: any = await ticketApi.toKb(ticketId.value)
+    message.success(`已生成知识草稿「${res.docName}」，等待审核发布`)
+  } finally {
+    toKbLoading.value = false
+  }
+}
+
+function goTicket(id: number) {
+  if (!id) return
+  router.push(`/tickets/${id}`)
+}
+
+// ---------- 关联 / 子任务 / 合并 ----------
+const relationOpen = ref(false)
+const relSaving = ref(false)
+const relationForm = reactive<{ relatedTicketId?: number; relationType: number }>({ relationType: 0 })
+
+function openRelationModal() {
+  relationForm.relatedTicketId = undefined
+  relationForm.relationType = 0
+  relationOpen.value = true
+}
+
+async function submitRelation() {
+  if (!relationForm.relatedTicketId) {
+    message.warning('请输入关联工单 ID')
+    return
+  }
+  relSaving.value = true
+  try {
+    await ticketApi.addRelation(ticketId.value, {
+      relatedTicketId: relationForm.relatedTicketId,
+      relationType: relationForm.relationType,
+    })
+    message.success('关联已添加')
+    relationOpen.value = false
+    await load()
+  } finally {
+    relSaving.value = false
+  }
+}
+
+async function onRemoveRelation(r: any) {
+  await ticketApi.removeRelation(r.id)
+  message.success('已取消关联')
+  await load()
+}
+
+const childOpen = ref(false)
+const childSaving = ref(false)
+const childForm = reactive<{ title: string; description: string; priority: number; handlerId?: number }>({
+  title: '',
+  description: '',
+  priority: 1,
+  handlerId: undefined,
+})
+
+function openChildModal() {
+  childForm.title = ''
+  childForm.description = ''
+  childForm.priority = ticket.value?.priority ?? 1
+  childForm.handlerId = undefined
+  if (!engineers.value.length) loadOptions()
+  childOpen.value = true
+}
+
+async function submitChild() {
+  if (!childForm.title.trim() || !childForm.description.trim()) {
+    message.warning('请填写子任务标题与描述')
+    return
+  }
+  childSaving.value = true
+  try {
+    const created: any = await ticketApi.createChild(ticketId.value, {
+      title: childForm.title.trim(),
+      description: childForm.description.trim(),
+      priority: childForm.priority,
+      handlerId: childForm.handlerId || undefined,
+    })
+    message.success(`子任务 #${created.id} 已创建`)
+    childOpen.value = false
+    await load()
+  } finally {
+    childSaving.value = false
+  }
+}
+
+const mergeOpen = ref(false)
+const mergeSaving = ref(false)
+const mergeForm = reactive<{ targetTicketId?: number; remark: string }>({ remark: '' })
+
+function openMergeModal() {
+  mergeForm.targetTicketId = undefined
+  mergeForm.remark = ''
+  mergeOpen.value = true
+}
+
+async function submitMerge() {
+  if (!mergeForm.targetTicketId) {
+    message.warning('请输入目标主工单 ID')
+    return
+  }
+  mergeSaving.value = true
+  try {
+    await ticketApi.merge(ticketId.value, {
+      targetTicketId: mergeForm.targetTicketId,
+      remark: mergeForm.remark,
+    })
+    message.success('工单已合并')
+    mergeOpen.value = false
+    await load()
+  } finally {
+    mergeSaving.value = false
   }
 }
 
@@ -818,5 +1121,19 @@ onMounted(() => {
 
 .log-title {
   font-size: 13px;
+}
+
+.rel-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 0;
+  border-bottom: 1px dashed #f0f0f0;
+  font-size: 13px;
+}
+
+.rel-item:last-child {
+  border-bottom: none;
 }
 </style>

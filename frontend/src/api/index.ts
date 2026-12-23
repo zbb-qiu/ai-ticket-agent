@@ -38,6 +38,14 @@ export const ticketApi = {
   aiSimilar: (id: number | string) => http.post(`/tickets/${id}/ai/similar`),
   aiSummary: (id: number | string) => http.post(`/tickets/${id}/ai/summary`),
   aiReplyDraft: (id: number | string) => http.post(`/tickets/${id}/ai/reply-draft`),
+  // v3.1：智能派单、关联/子任务/合并、沉淀知识
+  autoAssign: (id: number | string) => http.post(`/tickets/${id}/auto-assign`),
+  relations: (id: number | string) => http.get(`/tickets/${id}/relations`),
+  addRelation: (id: number | string, data: any) => http.post(`/tickets/${id}/relations`, data),
+  removeRelation: (relationId: number | string) => http.delete(`/tickets/relations/${relationId}`),
+  createChild: (id: number | string, data: any) => http.post(`/tickets/${id}/children`, data),
+  merge: (id: number | string, data: any) => http.post(`/tickets/${id}/merge`, data),
+  toKb: (id: number | string) => http.post(`/tickets/${id}/to-kb`),
 }
 
 // ---------- AI 会话 ----------
@@ -63,6 +71,10 @@ export const kbApi = {
   reindex: (id: number) => http.post(`/kb/documents/${id}/reindex`),
   remove: (id: number) => http.delete(`/kb/documents/${id}`),
   search: (question: string, topK = 5) => http.post('/kb/search', { question, topK }),
+  // v3.1：知识审核
+  drafts: () => http.get('/kb/drafts'),
+  approve: (id: number) => http.post(`/kb/documents/${id}/approve`),
+  reject: (id: number, remark?: string) => http.post(`/kb/documents/${id}/reject`, { remark }),
 }
 
 // ---------- 统计 ----------
@@ -72,6 +84,9 @@ export const statsApi = {
   categoryDist: () => http.get('/stats/category-dist'),
   priorityDist: () => http.get('/stats/priority-dist'),
   workload: () => http.get('/stats/workload'),
+  // v3.1：满意度分析与 CSV 导出
+  csat: (params: any) => http.get('/stats/csat', { params }),
+  exportTickets: (params: any) => http.get('/stats/export/tickets', { params, responseType: 'blob' }),
 }
 
 // ---------- 通知 ----------
@@ -183,6 +198,28 @@ export const catalogApi = {
   update: (id: number | string, data: any) => http.put(`/catalog/manage/${id}`, data),
   setStatus: (id: number | string, enabled: boolean) => http.put(`/catalog/manage/${id}/status`, { enabled }),
   remove: (id: number | string) => http.delete(`/catalog/manage/${id}`),
+}
+
+// ---------- 自动化规则（v3.1） ----------
+export const automationApi = {
+  page: (params: any) => http.get('/automations', { params }),
+  create: (data: any) => http.post('/automations', data),
+  update: (id: number | string, data: any) => http.put(`/automations/${id}`, data),
+  remove: (id: number | string) => http.delete(`/automations/${id}`),
+  setStatus: (id: number | string, enabled: boolean) => http.put(`/automations/${id}/status`, { enabled }),
+  test: (data: any) => http.post('/automations/test', data),
+  logs: (params: any) => http.get('/automations/logs', { params }),
+}
+
+// ---------- 值班排班与技能（v3.1） ----------
+export const oncallApi = {
+  list: (params: any) => http.get('/oncall', { params }),
+  today: (deptId?: number) => http.get('/oncall/today', { params: { deptId } }),
+  create: (data: any) => http.post('/oncall', data),
+  update: (id: number | string, data: any) => http.put(`/oncall/${id}`, data),
+  remove: (id: number | string) => http.delete(`/oncall/${id}`),
+  skills: (deptId?: number) => http.get('/skills', { params: { deptId } }),
+  saveSkills: (userId: number | string, skills: any[]) => http.put(`/skills/${userId}`, { skills }),
 }
 
 // ---------- 全局搜索 ----------

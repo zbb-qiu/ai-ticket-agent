@@ -80,6 +80,9 @@
             <div class="ticket-title-cell">
               <a class="clickable" @click="router.push(`/tickets/${record.id}`)">{{ record.title }}</a>
               <span class="ticket-id">#{{ record.id }}</span>
+              <a-tag v-if="record.parentId" color="blue" style="margin-left: 4px">子任务</a-tag>
+              <a-tag v-if="record.mergeIntoId" style="margin-left: 4px">已合并至 #{{ record.mergeIntoId }}</a-tag>
+              <a-tag v-if="record.source === 'ALERT'" color="red" style="margin-left: 4px">告警</a-tag>
             </div>
             <div v-if="record.aiSummary" class="ticket-summary">{{ record.aiSummary }}</div>
           </template>

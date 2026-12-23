@@ -43,6 +43,68 @@ public class KbService {
     public List<Map<String, Object>> list() {
         List<KbDocument> docs = kbDocumentMapper.selectList(new LambdaQueryWrapper<KbDocument>()
                 .orderByDesc(KbDocument::getUpdateTime).orderByDesc(KbDocument::getId));
+        return toVoList(docs);
+    }
+
+    /** 待审核草稿列表（v3.1-K）：仅 review_status=0 的文档 */
+    public List<Map<String, Object>> drafts() {
+        List<KbDocument> docs = kbDocumentMapper.selectList(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getReviewStatus, 0)
+                .orderByDesc(KbDocument::getUpdateTime).orderByDesc(KbDocument::getId));
+        return toVoList(docs);
+    }
+
+    /** 审核通过：置为已发布并启用，同时触发 Agent 写入向量库（失败则整体失败，避免有状态无向量） */
+    @Transactional
+    public Map<String, Object> approve(Long id, LoginUser operator) {
+        KbDocument doc = requireDoc(id);
+        if (Integer.valueOf(1).equals(doc.getReviewStatus())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "文档已发布，无需重复审核");
+        }
+        if (!StringUtils.hasText(doc.getContent())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "文档缺少原文，无法发布");
+        }
+        Map<String, Object> result = agentClient.addDocument(doc.getDocName(), doc.getContent(), doc.getId(),
+                StringUtils.hasText(doc.getCategory()) ? doc.getCategory() : "未分类");
+        doc.setChunkCount(result.get("chunks") instanceof Number n ? n.intValue() : doc.getChunkCount());
+        doc.setReviewStatus(1);
+        doc.setStatus(1);
+        doc.setReviewerId(operator.getId());
+        doc.setReviewRemark(null);
+        doc.setUpdateTime(LocalDateTime.now());
+        kbDocumentMapper.updateById(doc);
+        auditService.record("KB_APPROVE", "KB_DOCUMENT", String.valueOf(id), "审核通过并发布文档 " + doc.getDocName());
+        Map<String, Object> vo = new LinkedHashMap<>();
+        vo.put("id", id);
+        vo.put("docName", doc.getDocName());
+        vo.put("reviewStatus", 1);
+        vo.put("status", 1);
+        vo.put("chunks", doc.getChunkCount());
+        return vo;
+    }
+
+    /** 审核驳回：记录驳回意见，保持停用且不进入向量库 */
+    @Transactional
+    public Map<String, Object> reject(Long id, String remark, LoginUser operator) {
+        KbDocument doc = requireDoc(id);
+        if (Integer.valueOf(1).equals(doc.getReviewStatus())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "已发布文档不能驳回");
+        }
+        doc.setReviewStatus(2);
+        doc.setStatus(0);
+        doc.setReviewerId(operator.getId());
+        doc.setReviewRemark(StringUtils.hasText(remark) ? remark.trim() : "审核未通过");
+        doc.setUpdateTime(LocalDateTime.now());
+        kbDocumentMapper.updateById(doc);
+        auditService.record("KB_REJECT", "KB_DOCUMENT", String.valueOf(id), "驳回文档 " + doc.getDocName());
+        Map<String, Object> vo = new LinkedHashMap<>();
+        vo.put("id", id);
+        vo.put("reviewStatus", 2);
+        vo.put("reviewRemark", doc.getReviewRemark());
+        return vo;
+    }
+
+    private List<Map<String, Object>> toVoList(List<KbDocument> docs) {
         Set<Long> uploaderIds = docs.stream().map(KbDocument::getUploaderId).filter(java.util.Objects::nonNull)
                 .collect(Collectors.toSet());
         Map<Long, String> names = uploaderIds.isEmpty() ? Map.of() : userMapper.selectByIds(uploaderIds).stream()
@@ -58,6 +120,11 @@ public class KbService {
             item.put("uploaderId", doc.getUploaderId());
             item.put("uploaderName", doc.getUploaderId() == null ? null : names.get(doc.getUploaderId()));
             item.put("contentLength", doc.getContent() == null ? 0 : doc.getContent().length());
+            item.put("reviewStatus", doc.getReviewStatus());
+            item.put("sourceType", doc.getSourceType());
+            item.put("sourceId", doc.getSourceId());
+            item.put("reviewerId", doc.getReviewerId());
+            item.put("reviewRemark", doc.getReviewRemark());
             item.put("createTime", doc.getCreateTime());
             item.put("updateTime", doc.getUpdateTime());
             return item;
@@ -90,6 +157,9 @@ public class KbService {
             doc.setDocName(fileName);
             doc.setVersion(1);
             doc.setStatus(1);
+            // 手工上传视为已发布，兼容存量检索逻辑
+            doc.setReviewStatus(1);
+            doc.setSourceType("MANUAL");
             doc.setCreateTime(LocalDateTime.now());
         } else {
             doc.setVersion(doc.getVersion() == null ? 2 : doc.getVersion() + 1);
@@ -138,6 +208,9 @@ public class KbService {
             // 停用：从向量库删除，检索不再命中；原文保留在 DB 便于重新启用
             agentClient.deleteDocument(doc.getDocName());
         } else if (!Integer.valueOf(1).equals(doc.getStatus())) {
+            if (!Integer.valueOf(1).equals(doc.getReviewStatus())) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "文档尚未审核通过，不能启用");
+            }
             if (!StringUtils.hasText(doc.getContent())) {
                 throw new BusinessException(ResultCode.BAD_REQUEST, "文档缺少原文，无法重建索引");
             }
@@ -155,6 +228,9 @@ public class KbService {
     @Transactional
     public Map<String, Object> reindex(Long id) {
         KbDocument doc = requireDoc(id);
+        if (!Integer.valueOf(1).equals(doc.getReviewStatus())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "文档尚未审核通过，不能重建索引");
+        }
         if (!StringUtils.hasText(doc.getContent())) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "文档缺少原文，请重新上传");
         }

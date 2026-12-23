@@ -20,6 +20,11 @@ public final class TicketOperation {
     public static final String CANCEL = "CANCEL";
     public static final String REOPEN = "REOPEN";
     public static final String RATE = "RATE";
+    /** v3.1：关联 / 取消关联 / 合并 / 子任务 */
+    public static final String LINK = "LINK";
+    public static final String UNLINK = "UNLINK";
+    public static final String MERGE = "MERGE";
+    public static final String SUBTASK = "SUBTASK";
 
     private static final Map<String, String> LABELS = Map.ofEntries(
             Map.entry(CREATE, "创建工单"),
@@ -32,7 +37,11 @@ public final class TicketOperation {
             Map.entry(CLOSE, "关闭"),
             Map.entry(CANCEL, "取消工单"),
             Map.entry(REOPEN, "重开"),
-            Map.entry(RATE, "满意度评价")
+            Map.entry(RATE, "满意度评价"),
+            Map.entry(LINK, "关联工单"),
+            Map.entry(UNLINK, "取消关联"),
+            Map.entry(MERGE, "合并工单"),
+            Map.entry(SUBTASK, "创建子任务")
     );
 
     private TicketOperation() {

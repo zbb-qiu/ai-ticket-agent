@@ -13,6 +13,37 @@
 
     <a-row :gutter="16">
       <a-col :xs="24" :xl="15">
+        <!-- 待审核草稿（v3.1）：工单/问题沉淀的知识需审核通过后才会进入向量库 -->
+        <a-card v-if="canReview" :bordered="false" title="待审核草稿" style="margin-bottom: 16px">
+          <template #extra>
+            <a-tag :color="drafts.length ? 'orange' : 'default'">{{ drafts.length }} 篇待审核</a-tag>
+          </template>
+          <a-table :columns="draftColumns" :data-source="drafts" :loading="draftLoading" :pagination="{ pageSize: 5 }" row-key="id" size="small">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'docName'">
+                <span>{{ record.docName }}</span>
+                <a-tag v-if="record.reviewStatus === 2" color="red" style="margin-left: 6px">已驳回</a-tag>
+              </template>
+              <template v-else-if="column.key === 'source'">
+                <a-tag :color="record.sourceType === 'PROBLEM' ? 'purple' : 'blue'">
+                  {{ sourceLabel(record.sourceType) }}{{ record.sourceId ? ` #${record.sourceId}` : '' }}
+                </a-tag>
+              </template>
+              <template v-else-if="column.key === 'action'">
+                <a-space :size="4">
+                  <a-popconfirm title="审核通过后将启用并写入向量库，确认发布？" @confirm="onApprove(record)">
+                    <a-button type="link" size="small">通过</a-button>
+                  </a-popconfirm>
+                  <a-button type="link" size="small" danger @click="openReject(record)">驳回</a-button>
+                </a-space>
+              </template>
+            </template>
+            <template #emptyText>
+              <a-empty description="暂无待审核草稿" :image-style="{ height: '36px' }" />
+            </template>
+          </a-table>
+        </a-card>
+
         <a-card :bordered="false" title="文档列表">
           <template #extra>
             <a-tag color="blue">共 {{ docs.length }} 篇</a-tag>
@@ -112,6 +143,17 @@
     </a-row>
 
     <!-- 上传弹窗 -->
+    <a-modal v-model:open="rejectOpen" title="驳回知识草稿" :confirm-loading="rejecting" ok-text="确认驳回" @ok="confirmReject">
+      <a-form layout="vertical">
+        <a-form-item label="草稿名称">
+          <a-input :value="rejectTarget?.docName" disabled />
+        </a-form-item>
+        <a-form-item label="驳回原因">
+          <a-textarea v-model:value="rejectRemark" :rows="3" :maxlength="500" placeholder="说明需要补充或修正的内容" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
+
     <a-modal v-model:open="uploadOpen" title="上传知识库文档" :confirm-loading="uploading" ok-text="上传并向量化" @ok="doUpload">
       <a-form layout="vertical">
         <a-form-item label="文档分类" required>
@@ -154,6 +196,66 @@ import { CATEGORY_OPTIONS, formatTime } from '@/utils/format'
 
 const userStore = useUserStore()
 const canManage = computed(() => userStore.hasPerm('kb:manage'))
+const canReview = computed(() => userStore.hasPerm('kb:review'))
+
+// ---------- 待审核草稿（v3.1） ----------
+const drafts = ref<any[]>([])
+const draftLoading = ref(false)
+const draftColumns = [
+  { title: '草稿名称', key: 'docName', ellipsis: true },
+  { title: '分类', dataIndex: 'category', key: 'category', width: 110 },
+  { title: '来源', key: 'source', width: 140 },
+  { title: '提交人', dataIndex: 'uploaderName', key: 'uploaderName', width: 100 },
+  { title: '操作', key: 'action', width: 120 },
+]
+
+function sourceLabel(type: string) {
+  return type === 'PROBLEM' ? '问题沉淀' : type === 'TICKET' ? '工单沉淀' : '手工上传'
+}
+
+async function loadDrafts() {
+  if (!canReview.value) return
+  draftLoading.value = true
+  try {
+    const list: any = await kbApi.drafts()
+    drafts.value = list || []
+  } finally {
+    draftLoading.value = false
+  }
+}
+
+async function onApprove(record: any) {
+  await kbApi.approve(record.id)
+  message.success('审核通过，文档已发布并写入向量库')
+  await Promise.all([load(), loadDrafts()])
+}
+
+const rejectOpen = ref(false)
+const rejecting = ref(false)
+const rejectTarget = ref<any>(null)
+const rejectRemark = ref('')
+
+function openReject(record: any) {
+  rejectTarget.value = record
+  rejectRemark.value = ''
+  rejectOpen.value = true
+}
+
+async function confirmReject() {
+  if (!rejectRemark.value.trim()) {
+    message.warning('请填写驳回原因')
+    return
+  }
+  rejecting.value = true
+  try {
+    await kbApi.reject(rejectTarget.value.id, rejectRemark.value.trim())
+    message.success('已驳回')
+    rejectOpen.value = false
+    await loadDrafts()
+  } finally {
+    rejecting.value = false
+  }
+}
 
 const loading = ref(false)
 const docs = ref<any[]>([])
@@ -274,7 +376,10 @@ async function onSearch() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadDrafts()
+})
 </script>
 
 <style scoped>

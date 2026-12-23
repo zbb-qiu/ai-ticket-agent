@@ -2,6 +2,7 @@ package com.itops.ticket.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.itops.ticket.automation.AutomationService;
 import com.itops.ticket.cache.TicketCache;
 import com.itops.ticket.entity.Ticket;
 import com.itops.ticket.entity.TicketOperationLog;
@@ -57,6 +58,8 @@ public class SlaService {
     private final NotificationService notificationService;
     private final AuditService auditService;
     private final ObjectProvider<SlaDelayProducer> producerProvider;
+    /** 延迟解析，避免与 TicketService/AutomationService 形成构造期循环依赖 */
+    private final ObjectProvider<AutomationService> automationServiceProvider;
 
     /** 建单时套用 SLA 策略：写入策略 id、截止时间，初始状态正常 */
     public void applyPolicy(Ticket ticket) {
@@ -177,7 +180,20 @@ public class SlaService {
         auditService.record("SLA_WARN", "TICKET", String.valueOf(ticket.getId()), msg);
         ticketCache.evict(ticket.getId());
         log.info("SLA 预警: ticketId={}, dueTime={}", ticket.getId(), ticket.getDueTime());
+        fireSlaWarning(ticket.getId());
         return true;
+    }
+
+    private void fireSlaWarning(Long ticketId) {
+        AutomationService automationService = automationServiceProvider.getIfAvailable();
+        if (automationService == null) {
+            return;
+        }
+        try {
+            automationService.onEvent(AutomationService.EVENT_SLA_WARNING, ticketId);
+        } catch (Exception e) {
+            log.warn("SLA 预警自动化规则执行失败（不影响主流程）: ticketId={}, reason={}", ticketId, e.getMessage());
+        }
     }
 
     /** 超时升级：条件更新保证幂等（sla_status →2 只会成功一次） */
@@ -195,6 +211,7 @@ public class SlaService {
         auditService.record("SLA_BREACH", "TICKET", String.valueOf(ticket.getId()), msg);
         ticketCache.evict(ticket.getId());
         log.warn("SLA 超时: ticketId={}, dueTime={}", ticket.getId(), ticket.getDueTime());
+        fireSlaWarning(ticket.getId());
         return true;
     }
 

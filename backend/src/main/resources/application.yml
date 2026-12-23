@@ -72,6 +72,11 @@ app:
   ai:
     # AI 调用日志中记录的模型名（与 agent/.env 的 DEEPSEEK_MODEL 保持一致）
     model: ${AI_MODEL:deepseek-v4.1-flash-1017}
+  webhook:
+    # 告警 Webhook 校验头 X-Webhook-Token 的期望值，生产环境必须通过环境变量覆盖
+    token: ${WEBHOOK_TOKEN:dev-webhook-token-change-me}
+    # 告警自动建单使用的系统账号 ID（默认 1 管理员）
+    system-user-id: ${WEBHOOK_SYSTEM_USER_ID:1}
 
 springdoc:
   swagger-ui:

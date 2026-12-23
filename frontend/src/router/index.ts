@@ -87,6 +87,18 @@ const routes = [
         meta: { title: '服务目录', icon: 'AppstoreOutlined', perms: ['catalog:view'] },
       },
       {
+        path: 'automations',
+        name: 'Automations',
+        component: () => import('@/views/Automation.vue'),
+        meta: { title: '自动化规则', icon: 'ThunderboltFilled', perms: ['automation:view'] },
+      },
+      {
+        path: 'oncall',
+        name: 'Oncall',
+        component: () => import('@/views/Oncall.vue'),
+        meta: { title: '值班与技能', icon: 'ScheduleOutlined', perms: ['oncall:view'] },
+      },
+      {
         path: 'ai',
         name: 'AiAssistant',
         component: () => import('@/views/AiAssistant.vue'),

@@ -71,6 +71,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/login", "/api/auth/register", "/error").permitAll()
                         // 内部工具接口不走用户 JWT，由 Controller 校验 X-Internal-Token（阶段 4 接入）
                         .requestMatchers("/api/tools/**").permitAll()
+                        // 告警 Webhook 不走 JWT，由 Controller 校验 X-Webhook-Token（v3.1）
+                        .requestMatchers("/api/webhooks/**").permitAll()
                         // OpenAPI 文档与健康检查放行，便于联调与容器探活
                         .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**",
                                 "/actuator/health", "/actuator/info").permitAll()

@@ -10,10 +10,12 @@ import com.itops.ticket.dto.TicketActionRequest;
 import com.itops.ticket.dto.TicketCreateRequest;
 import com.itops.ticket.dto.TicketDetailVO;
 import com.itops.ticket.dto.TicketQuery;
+import com.itops.ticket.dto.TicketRelationDtos;
 import com.itops.ticket.dto.TicketStatusRequest;
 import com.itops.ticket.dto.TicketUpdateRequest;
 import com.itops.ticket.dto.TicketVO;
 import com.itops.ticket.dto.TransferRequest;
+import com.itops.ticket.entity.KbDocument;
 import com.itops.ticket.security.SecurityUtils;
 import com.itops.ticket.service.AttachmentService;
 import com.itops.ticket.service.TicketCommentService;
@@ -22,6 +24,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -33,7 +36,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 工单接口（v2）：数据权限在 Service 层按角色/处理组过滤，动作权限用 @PreAuthorize 权限点校验。
@@ -157,6 +162,60 @@ public class TicketController {
     public Result<AttachmentVO> uploadAttachment(@PathVariable Long id,
                                                  @RequestParam(value = "file", required = false) MultipartFile file) {
         return Result.ok(attachmentService.upload(id, file, SecurityUtils.getLoginUser()));
+    }
+
+    /** 手动触发智能派单（v3.1-H） */
+    @PostMapping("/{id}/auto-assign")
+    @PreAuthorize("hasAuthority('ticket:assign') or hasAuthority('automation:manage')")
+    public Result<Map<String, Object>> autoAssign(@PathVariable Long id) {
+        return Result.ok(ticketService.autoAssign(id, SecurityUtils.getLoginUser()));
+    }
+
+    /** 关联、子任务与合并（v3.1-I） */
+    @GetMapping("/{id}/relations")
+    public Result<Map<String, Object>> relations(@PathVariable Long id) {
+        return Result.ok(ticketService.relations(id, SecurityUtils.getLoginUser()));
+    }
+
+    @PostMapping("/{id}/relations")
+    @PreAuthorize("hasAuthority('ticket:link')")
+    public Result<Map<String, Object>> addRelation(@PathVariable Long id,
+                                                   @RequestBody TicketRelationDtos.RelationRequest request) {
+        return Result.ok(ticketService.addRelation(id, request, SecurityUtils.getLoginUser()));
+    }
+
+    @DeleteMapping("/relations/{relationId}")
+    @PreAuthorize("hasAuthority('ticket:link')")
+    public Result<Void> removeRelation(@PathVariable Long relationId) {
+        ticketService.removeRelation(relationId, SecurityUtils.getLoginUser());
+        return Result.ok(null);
+    }
+
+    @PostMapping("/{id}/children")
+    @PreAuthorize("hasAuthority('ticket:link')")
+    public Result<TicketDetailVO> createChild(@PathVariable Long id,
+                                              @RequestBody TicketRelationDtos.ChildRequest request) {
+        return Result.ok(ticketService.createChild(id, request, SecurityUtils.getLoginUser()));
+    }
+
+    @PostMapping("/{id}/merge")
+    @PreAuthorize("hasAuthority('ticket:link')")
+    public Result<TicketDetailVO> merge(@PathVariable Long id,
+                                        @RequestBody TicketRelationDtos.MergeRequest request) {
+        return Result.ok(ticketService.merge(id, request, SecurityUtils.getLoginUser()));
+    }
+
+    /** 工单沉淀为知识草稿（v3.1-K） */
+    @PostMapping("/{id}/to-kb")
+    @PreAuthorize("hasAuthority('kb:review')")
+    public Result<Map<String, Object>> toKb(@PathVariable Long id) {
+        KbDocument doc = ticketService.toKb(id, SecurityUtils.getLoginUser());
+        Map<String, Object> vo = new LinkedHashMap<>();
+        vo.put("id", doc.getId());
+        vo.put("docName", doc.getDocName());
+        vo.put("reviewStatus", doc.getReviewStatus());
+        vo.put("status", doc.getStatus());
+        return Result.ok(vo);
     }
 
     private String remarkOf(TicketActionRequest request) {

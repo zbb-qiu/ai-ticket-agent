@@ -6,6 +6,7 @@
         <div class="page-subtitle">工单量、SLA 达成率、AI 来源占比与工程师负载，服务端聚合 + 60 秒缓存</div>
       </div>
       <a-space>
+        <a-button :loading="exporting" @click="onExport"><DownloadOutlined /> 导出工单 CSV</a-button>
         <a-button :loading="loading" @click="loadAll"><ReloadOutlined /> 刷新</a-button>
       </a-space>
     </div>
@@ -83,6 +84,59 @@
         </a-card>
       </a-col>
     </a-row>
+
+    <!-- 满意度分析（v3.1） -->
+    <a-row :gutter="16">
+      <a-col :span="24">
+        <a-card :bordered="false" title="满意度分析" :loading="csatLoading" style="margin-bottom: 16px">
+          <template #extra>
+            <a-space>
+              <a-radio-group v-model:value="csatGroupBy" size="small" button-style="solid" @change="loadCsat">
+                <a-radio-button value="group">按处理组</a-radio-button>
+                <a-radio-button value="user">按处理人</a-radio-button>
+              </a-radio-group>
+              <a-range-picker v-model:value="csatRange" value-format="YYYY-MM-DD" size="small" style="width: 230px" @change="loadCsat" />
+            </a-space>
+          </template>
+          <a-row :gutter="16" style="margin-bottom: 16px">
+            <a-col :xs="8" :sm="6" :lg="4">
+              <a-statistic title="评价总数" :value="csat.total || 0" />
+            </a-col>
+            <a-col :xs="8" :sm="6" :lg="4">
+              <a-statistic title="平均分" :value="csat.avgScore || 0" :precision="2" suffix="星" />
+            </a-col>
+            <a-col :xs="8" :sm="6" :lg="4">
+              <a-statistic title="好评率（4~5 星）" :value="(csat.goodRate || 0) * 100" :precision="1" suffix="%" />
+            </a-col>
+            <a-col :xs="24" :sm="6" :lg="12">
+              <div class="dist-wrap">
+                <div v-for="(count, idx) in csat.distribution || [0, 0, 0, 0, 0]" :key="idx" class="dist-row">
+                  <span class="dist-label">{{ idx + 1 }} 星</span>
+                  <a-progress
+                    :percent="csat.total ? Math.round((Number(count) * 100) / csat.total) : 0"
+                    size="small"
+                    :show-info="false"
+                    :stroke-color="idx >= 3 ? '#52c41a' : '#fa8c16'"
+                  />
+                  <span class="dist-count">{{ count }}</span>
+                </div>
+              </div>
+            </a-col>
+          </a-row>
+          <a-table
+            :columns="csatColumns"
+            :data-source="csat.rows || []"
+            :pagination="{ pageSize: 8 }"
+            row-key="name"
+            size="small"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'avgScore'">{{ Number(record.avgScore).toFixed(2) }} 星</template>
+            </template>
+          </a-table>
+        </a-card>
+      </a-col>
+    </a-row>
   </div>
 </template>
 
@@ -99,7 +153,9 @@ import {
   StarOutlined,
   ThunderboltOutlined,
   FileDoneOutlined,
+  DownloadOutlined,
 } from '@ant-design/icons-vue'
+import { message } from 'ant-design-vue'
 import { statsApi } from '@/api'
 import { formatMinutes, percent } from '@/utils/format'
 
@@ -291,6 +347,52 @@ async function loadTrend() {
   renderTrend()
 }
 
+// ---------- 满意度分析（v3.1） ----------
+const csatLoading = ref(false)
+const csat = ref<any>({ total: 0, avgScore: 0, goodRate: 0, distribution: [0, 0, 0, 0, 0], rows: [] })
+const csatGroupBy = ref<'group' | 'user'>('group')
+const csatRange = ref<[string, string] | undefined>(undefined)
+const csatColumns = computed(() => [
+  { title: csatGroupBy.value === 'user' ? '处理人' : '处理组', dataIndex: 'name', key: 'name' },
+  { title: '评价数', dataIndex: 'count', key: 'count', width: 120 },
+  { title: '平均分', dataIndex: 'avgScore', key: 'avgScore', width: 140 },
+])
+
+async function loadCsat() {
+  csatLoading.value = true
+  try {
+    const res: any = await statsApi.csat({
+      from: csatRange.value?.[0] || undefined,
+      to: csatRange.value?.[1] || undefined,
+      groupBy: csatGroupBy.value,
+    })
+    csat.value = res || { total: 0, avgScore: 0, goodRate: 0, distribution: [0, 0, 0, 0, 0], rows: [] }
+  } finally {
+    csatLoading.value = false
+  }
+}
+
+// ---------- CSV 导出（v3.1） ----------
+const exporting = ref(false)
+
+async function onExport() {
+  exporting.value = true
+  try {
+    const blob: any = await statsApi.exportTickets({})
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'tickets.csv'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+    message.success('CSV 已开始下载')
+  } finally {
+    exporting.value = false
+  }
+}
+
 async function loadAll() {
   loading.value = true
   try {
@@ -305,6 +407,7 @@ async function loadAll() {
     priorityDist.value = pri || []
     workload.value = wl || []
     await loadTrend()
+    await loadCsat()
     await nextTick()
     renderCategory()
     renderPriority()
@@ -331,5 +434,26 @@ onUnmounted(() => {
 <style scoped>
 .chart-box {
   width: 100%;
+}
+.dist-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dist-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dist-label {
+  width: 34px;
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.65);
+}
+.dist-count {
+  width: 28px;
+  text-align: right;
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.65);
 }
 </style>

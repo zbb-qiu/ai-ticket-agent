@@ -1,16 +1,31 @@
 package com.itops.ticket.service;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.itops.ticket.common.BusinessException;
+import com.itops.ticket.common.ResultCode;
+import com.itops.ticket.entity.Department;
+import com.itops.ticket.entity.Ticket;
+import com.itops.ticket.entity.User;
 import com.itops.ticket.enums.TicketPriority;
+import com.itops.ticket.enums.TicketStatus;
+import com.itops.ticket.mapper.DepartmentMapper;
 import com.itops.ticket.mapper.TicketMapper;
+import com.itops.ticket.mapper.UserMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * 统计看板：SQL 聚合 + 进程内 60s 短缓存（单实例部署足够；多实例可换 Redis）。
@@ -21,8 +36,12 @@ import java.util.concurrent.ConcurrentHashMap;
 public class StatsService {
 
     private static final long TTL_MILLIS = 60_000L;
+    private static final int MAX_EXPORT_ROWS = 5000;
+    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final TicketMapper ticketMapper;
+    private final UserMapper userMapper;
+    private final DepartmentMapper departmentMapper;
     private final Map<String, CacheEntry> cache = new ConcurrentHashMap<>();
 
     public Map<String, Object> overview() {
@@ -68,6 +87,143 @@ public class StatsService {
                     item.put("avgSatisfaction", row.get(normalizeKey(row, "avgSatisfaction")));
                     return item;
                 }).toList());
+    }
+
+    /** 满意度分析（v3.1-K）：在 Java 侧聚合，避免依赖 MySQL 专有函数，H2 测试也可运行 */
+    public Map<String, Object> csat(String from, String to, String groupBy) {
+        LocalDate end = parseDate(to, LocalDate.now());
+        LocalDate start = parseDate(from, end.minusDays(29));
+        if (end.isBefore(start)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "结束日期不能早于开始日期");
+        }
+        String group = "user".equalsIgnoreCase(groupBy) ? "user" : "group";
+        List<Ticket> rated = ticketMapper.selectList(new LambdaQueryWrapper<Ticket>()
+                .isNotNull(Ticket::getSatisfaction)
+                .ge(Ticket::getCreateTime, start.atStartOfDay())
+                .lt(Ticket::getCreateTime, end.plusDays(1).atStartOfDay()));
+        long total = rated.size();
+        long sum = rated.stream().mapToLong(t -> t.getSatisfaction() == null ? 0 : t.getSatisfaction()).sum();
+        long good = rated.stream().filter(t -> t.getSatisfaction() != null && t.getSatisfaction() >= 4).count();
+        long[] distribution = new long[5];
+        for (Ticket t : rated) {
+            Integer score = t.getSatisfaction();
+            if (score != null && score >= 1 && score <= 5) {
+                distribution[score - 1]++;
+            }
+        }
+        Map<Long, String> names = group.equals("user")
+                ? loadUserNames(rated.stream().map(Ticket::getHandlerId).collect(Collectors.toSet()))
+                : loadDeptNames(rated.stream().map(Ticket::getGroupId).collect(Collectors.toSet()));
+        Map<Long, long[]> grouped = new LinkedHashMap<>();
+        for (Ticket t : rated) {
+            Long key = group.equals("user") ? t.getHandlerId() : t.getGroupId();
+            if (key == null) {
+                continue;
+            }
+            long[] agg = grouped.computeIfAbsent(key, k -> new long[]{0, 0});
+            agg[0]++;
+            agg[1] += t.getSatisfaction() == null ? 0 : t.getSatisfaction();
+        }
+        List<Map<String, Object>> rows = grouped.entrySet().stream()
+                .sorted(Comparator.comparingLong((Map.Entry<Long, long[]> e) -> e.getValue()[0]).reversed())
+                .map(e -> {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("name", names.getOrDefault(e.getKey(), (group.equals("user") ? "用户#" : "处理组#") + e.getKey()));
+                    row.put("count", e.getValue()[0]);
+                    row.put("avgScore", round2((double) e.getValue()[1] / e.getValue()[0]));
+                    return row;
+                }).toList();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("total", total);
+        result.put("avgScore", total == 0 ? 0.0 : round2((double) sum / total));
+        result.put("goodRate", total == 0 ? 0.0 : round((double) good / total));
+        List<Long> dist = new ArrayList<>();
+        for (long count : distribution) {
+            dist.add(count);
+        }
+        result.put("distribution", dist);
+        result.put("rows", rows);
+        return result;
+    }
+
+    /** 导出工单 CSV（UTF-8 BOM），单次最多 5000 行 */
+    public String exportTickets(Integer status, Integer priority, Long groupId, String from, String to) {
+        LocalDate end = parseDate(to, null);
+        LocalDate start = parseDate(from, null);
+        LambdaQueryWrapper<Ticket> wrapper = new LambdaQueryWrapper<Ticket>()
+                .eq(status != null, Ticket::getStatus, status)
+                .eq(priority != null, Ticket::getPriority, priority)
+                .eq(groupId != null, Ticket::getGroupId, groupId)
+                .ge(start != null, Ticket::getCreateTime, start == null ? null : start.atStartOfDay())
+                .lt(end != null, Ticket::getCreateTime, end == null ? null : end.plusDays(1).atStartOfDay())
+                .orderByDesc(Ticket::getCreateTime).orderByDesc(Ticket::getId)
+                .last("LIMIT " + (MAX_EXPORT_ROWS + 1));
+        List<Ticket> tickets = ticketMapper.selectList(wrapper);
+        if (tickets.size() > MAX_EXPORT_ROWS) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "导出数据超过 " + MAX_EXPORT_ROWS + " 行，请缩小筛选范围");
+        }
+        Map<Long, String> deptNames = loadDeptNames(tickets.stream().map(Ticket::getGroupId).collect(Collectors.toSet()));
+        Map<Long, String> userNames = loadUserNames(tickets.stream().map(Ticket::getHandlerId).collect(Collectors.toSet()));
+        StringBuilder sb = new StringBuilder("\uFEFF");
+        sb.append("工单ID,标题,优先级,状态,分类,处理组,处理人,创建时间,解决时间,满意度\n");
+        for (Ticket t : tickets) {
+            sb.append(t.getId()).append(',')
+                    .append(csv(t.getTitle())).append(',')
+                    .append(csv(TicketPriority.descOf(t.getPriority()))).append(',')
+                    .append(csv(TicketStatus.descOf(t.getStatus()))).append(',')
+                    .append(csv(t.getCategory())).append(',')
+                    .append(csv(t.getGroupId() == null ? null : deptNames.get(t.getGroupId()))).append(',')
+                    .append(csv(t.getHandlerId() == null ? null : userNames.get(t.getHandlerId()))).append(',')
+                    .append(csv(t.getCreateTime() == null ? null : t.getCreateTime().format(TIME_FMT))).append(',')
+                    .append(csv(t.getResolvedTime() == null ? null : t.getResolvedTime().format(TIME_FMT))).append(',')
+                    .append(t.getSatisfaction() == null ? "" : t.getSatisfaction())
+                    .append('\n');
+        }
+        return sb.toString();
+    }
+
+    private LocalDate parseDate(String text, LocalDate fallback) {
+        if (!StringUtils.hasText(text)) {
+            return fallback;
+        }
+        try {
+            String value = text.trim();
+            return LocalDate.parse(value.length() > 10 ? value.substring(0, 10) : value);
+        } catch (DateTimeParseException e) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "日期格式应为 yyyy-MM-dd");
+        }
+    }
+
+    private Map<Long, String> loadDeptNames(java.util.Collection<Long> ids) {
+        java.util.Set<Long> distinct = ids.stream().filter(java.util.Objects::nonNull).collect(Collectors.toSet());
+        if (distinct.isEmpty()) {
+            return Map.of();
+        }
+        return departmentMapper.selectByIds(distinct).stream().collect(Collectors.toMap(Department::getId, Department::getName));
+    }
+
+    private Map<Long, String> loadUserNames(java.util.Collection<Long> ids) {
+        java.util.Set<Long> distinct = ids.stream().filter(java.util.Objects::nonNull).collect(Collectors.toSet());
+        if (distinct.isEmpty()) {
+            return Map.of();
+        }
+        return userMapper.selectByIds(distinct).stream()
+                .collect(Collectors.toMap(User::getId, u -> StringUtils.hasText(u.getNickname()) ? u.getNickname() : u.getUsername()));
+    }
+
+    /** CSV 字段转义：含逗号、引号、换行时用双引号包裹并把引号翻倍 */
+    private String csv(String value) {
+        if (value == null) {
+            return "";
+        }
+        if (value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r")) {
+            return "\"" + value.replace("\"", "\"\"") + "\"";
+        }
+        return value;
+    }
+
+    private double round2(double value) {
+        return Math.round(value * 100) / 100.0;
     }
 
     public void evict() {

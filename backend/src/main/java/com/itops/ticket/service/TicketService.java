@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.itops.ticket.ai.AgentClient;
 import com.itops.ticket.ai.ClassifyProducer;
 import com.itops.ticket.ai.ClassifyResult;
+import com.itops.ticket.automation.AutomationService;
 import com.itops.ticket.cache.TicketCache;
 import com.itops.ticket.catalog.ServiceCatalogService;
 import com.itops.ticket.common.BusinessException;
@@ -18,14 +19,18 @@ import com.itops.ticket.dto.TicketActionRequest;
 import com.itops.ticket.dto.TicketCreateRequest;
 import com.itops.ticket.dto.TicketDetailVO;
 import com.itops.ticket.dto.TicketQuery;
+import com.itops.ticket.dto.TicketRelationDtos;
 import com.itops.ticket.dto.TicketStatusRequest;
 import com.itops.ticket.dto.TicketUpdateRequest;
 import com.itops.ticket.dto.TicketVO;
 import com.itops.ticket.dto.TransferRequest;
 import com.itops.ticket.entity.Department;
+import com.itops.ticket.entity.KbDocument;
 import com.itops.ticket.entity.Ticket;
 import com.itops.ticket.entity.TicketAttachment;
+import com.itops.ticket.entity.TicketComment;
 import com.itops.ticket.entity.TicketOperationLog;
+import com.itops.ticket.entity.TicketRelation;
 import com.itops.ticket.entity.User;
 import com.itops.ticket.enums.Role;
 import com.itops.ticket.enums.TicketOperation;
@@ -33,10 +38,14 @@ import com.itops.ticket.enums.TicketPriority;
 import com.itops.ticket.enums.TicketStatus;
 import com.itops.ticket.grab.GrabStore;
 import com.itops.ticket.mapper.DepartmentMapper;
+import com.itops.ticket.mapper.KbDocumentMapper;
 import com.itops.ticket.mapper.TicketAttachmentMapper;
+import com.itops.ticket.mapper.TicketCommentMapper;
 import com.itops.ticket.mapper.TicketMapper;
 import com.itops.ticket.mapper.TicketOperationLogMapper;
+import com.itops.ticket.mapper.TicketRelationMapper;
 import com.itops.ticket.mapper.UserMapper;
+import com.itops.ticket.oncall.AutoAssignService;
 import com.itops.ticket.security.LoginUser;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,6 +61,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -87,8 +97,14 @@ public class TicketService {
     private final AuditService auditService;
     private final StatsService statsService;
     private final ServiceCatalogService serviceCatalogService;
+    private final AutoAssignService autoAssignService;
+    private final TicketRelationMapper ticketRelationMapper;
+    private final TicketCommentMapper ticketCommentMapper;
+    private final KbDocumentMapper kbDocumentMapper;
     /** 测试环境 app.rocketmq.enabled=false 时该 Bean 不存在，用 ObjectProvider 容错 */
     private final ObjectProvider<ClassifyProducer> classifyProducerProvider;
+    /** 用 ObjectProvider 延迟解析，避免 AutomationService → TicketService 形成构造期循环依赖 */
+    private final ObjectProvider<AutomationService> automationServiceProvider;
 
     // ==================== 建单 ====================
 
@@ -137,6 +153,11 @@ public class TicketService {
         publishClassifyAfterCommit(ticket.getId());
         slaService.scheduleAfterCommit(ticket.getId());
         auditService.record("TICKET_CREATE", "TICKET", String.valueOf(ticket.getId()), "创建工单：" + ticket.getTitle());
+        // MQ 未启用（测试/单机同步模式）时不会异步回写分类，建单后直接触发 TICKET_CREATED 规则；
+        // MQ 启用时由 applyClassifyResult 在分类回写后触发，保证规则能匹配 category
+        if (classifyProducerProvider.getIfAvailable() == null) {
+            fireAutomation(AutomationService.EVENT_CREATED, ticket.getId());
+        }
         statsService.evict();
         return detailInternal(ticket.getId());
     }
@@ -156,6 +177,7 @@ public class TicketService {
         Long suggestedGroup = resolveSuggestedGroup(category);
         ticketMapper.updateClassify(id, category, result.confidence(), result.summary(), suggestedGroup);
         evictTicket(id);
+        fireAutomation(AutomationService.EVENT_CREATED, id);
     }
 
     /** 按 AI 类别映射建议处理组（按名称匹配，组被改名/删除时返回 null 不影响主流程） */
@@ -428,6 +450,7 @@ public class TicketService {
     @Transactional
     public TicketVO update(Long id, TicketUpdateRequest request, LoginUser operator) {
         Ticket ticket = requireTicket(id);
+        assertNotMerged(ticket);
         if (!operator.isManager() && !operator.getId().equals(ticket.getCreatorId())) {
             throw new BusinessException(ResultCode.FORBIDDEN, "只有创建人或管理员可以修改工单");
         }
@@ -457,6 +480,7 @@ public class TicketService {
     @Transactional
     public TicketDetailVO assign(Long id, Long handlerId, Long groupId, String remark, LoginUser operator) {
         Ticket ticket = requireTicket(id);
+        assertNotMerged(ticket);
         int current = ticket.getStatus();
         if (current != TicketStatus.PENDING.getCode() && current != TicketStatus.PROCESSING.getCode()) {
             throw new BusinessException(ResultCode.TICKET_STATUS_INVALID,
@@ -510,6 +534,7 @@ public class TicketService {
     @Transactional
     public TicketDetailVO transfer(Long id, TransferRequest request, LoginUser operator) {
         Ticket ticket = requireTicket(id);
+        assertNotMerged(ticket);
         int current = ticket.getStatus();
         if (current != TicketStatus.PENDING.getCode() && current != TicketStatus.PROCESSING.getCode()) {
             throw new BusinessException(ResultCode.TICKET_STATUS_INVALID,
@@ -559,6 +584,7 @@ public class TicketService {
     @Transactional
     public TicketDetailVO resolve(Long id, String remark, LoginUser operator) {
         Ticket ticket = requireTicket(id);
+        assertNotMerged(ticket);
         if (ticket.getStatus() != TicketStatus.PROCESSING.getCode()) {
             throw new BusinessException(ResultCode.TICKET_STATUS_INVALID,
                     "只有处理中的工单可以提交解决，当前为「" + TicketStatus.descOf(ticket.getStatus()) + "」");
@@ -582,6 +608,7 @@ public class TicketService {
         evictTicket(id);
         statsService.evict();
         auditService.record("TICKET_RESOLVE", "TICKET", String.valueOf(id), text);
+        fireAutomation(AutomationService.EVENT_RESOLVED, id);
         // 已解决工单写入向量库（供相似工单检索），外部调用放在事务提交后且失败不影响主流程
         indexSolvedTicketAfterCommit(id);
         return detailInternal(id);
@@ -617,6 +644,7 @@ public class TicketService {
     @Transactional
     public TicketDetailVO accept(Long id, String remark, LoginUser operator) {
         Ticket ticket = requireTicket(id);
+        assertNotMerged(ticket);
         if (ticket.getStatus() != TicketStatus.WAITING_ACCEPT.getCode()) {
             throw new BusinessException(ResultCode.TICKET_STATUS_INVALID,
                     "只有待验收工单可以验收，当前为「" + TicketStatus.descOf(ticket.getStatus()) + "」");
@@ -646,6 +674,7 @@ public class TicketService {
     @Transactional
     public TicketDetailVO reject(Long id, String remark, LoginUser operator) {
         Ticket ticket = requireTicket(id);
+        assertNotMerged(ticket);
         if (ticket.getStatus() != TicketStatus.WAITING_ACCEPT.getCode()) {
             throw new BusinessException(ResultCode.TICKET_STATUS_INVALID,
                     "只有待验收工单可以驳回，当前为「" + TicketStatus.descOf(ticket.getStatus()) + "」");
@@ -677,6 +706,7 @@ public class TicketService {
     @Transactional
     public TicketDetailVO close(Long id, String remark, LoginUser operator) {
         Ticket ticket = requireTicket(id);
+        assertNotMerged(ticket);
         int current = ticket.getStatus();
         boolean cancel = current == TicketStatus.PENDING.getCode();
         if (!cancel && current != TicketStatus.RESOLVED.getCode()) {
@@ -704,6 +734,9 @@ public class TicketService {
         evictTicket(id);
         statsService.evict();
         auditService.record(cancel ? "TICKET_CANCEL" : "TICKET_CLOSE", "TICKET", String.valueOf(id), text);
+        if (!cancel) {
+            fireAutomation(AutomationService.EVENT_CLOSED, id);
+        }
         return detailInternal(id);
     }
 
@@ -711,6 +744,7 @@ public class TicketService {
     @Transactional
     public TicketDetailVO reopen(Long id, String remark, LoginUser operator) {
         Ticket ticket = requireTicket(id);
+        assertNotMerged(ticket);
         int current = ticket.getStatus();
         if (current != TicketStatus.RESOLVED.getCode() && current != TicketStatus.CLOSED.getCode()) {
             throw new BusinessException(ResultCode.TICKET_STATUS_INVALID,
@@ -787,7 +821,333 @@ public class TicketService {
         };
     }
 
+    // ==================== 智能派单（v3.1-H） ====================
+
+    /** 手动触发智能派单：选人交给 AutoAssignService，落库/通知复用 assign 链路 */
+    @Transactional
+    public Map<String, Object> autoAssign(Long id, LoginUser operator) {
+        Ticket ticket = requireTicket(id);
+        assertNotMerged(ticket);
+        AutoAssignService.Pick pick = autoAssignService.pick(ticket);
+        assign(id, pick.userId(), null, "智能派单：" + pick.reason(), operator);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("handlerId", pick.userId());
+        result.put("handlerName", pick.username());
+        result.put("reason", pick.reason());
+        return result;
+    }
+
+    // ==================== 关联、子任务与合并（v3.1-I） ====================
+
+    /** 工单详情用：双向关联 + 子任务进度 + 被合并信息 */
+    public Map<String, Object> relations(Long id, LoginUser operator) {
+        Ticket ticket = requireVisibleTicket(id, operator);
+        List<TicketRelation> outgoing = ticketRelationMapper.selectList(new LambdaQueryWrapper<TicketRelation>()
+                .eq(TicketRelation::getTicketId, id).orderByAsc(TicketRelation::getId));
+        List<TicketRelation> incoming = ticketRelationMapper.selectList(new LambdaQueryWrapper<TicketRelation>()
+                .eq(TicketRelation::getRelatedTicketId, id).orderByAsc(TicketRelation::getId));
+        Set<Long> relatedIds = new HashSet<>();
+        outgoing.forEach(r -> relatedIds.add(r.getRelatedTicketId()));
+        incoming.forEach(r -> relatedIds.add(r.getTicketId()));
+        relatedIds.remove(null);
+        Map<Long, Ticket> relatedTickets = relatedIds.isEmpty() ? Map.of()
+                : ticketMapper.selectByIds(relatedIds).stream().collect(Collectors.toMap(Ticket::getId, t -> t));
+        List<Map<String, Object>> relationVos = new ArrayList<>();
+        for (TicketRelation r : outgoing) {
+            relationVos.add(relationVo(r, "OUT", relatedTickets.get(r.getRelatedTicketId())));
+        }
+        for (TicketRelation r : incoming) {
+            relationVos.add(relationVo(r, "IN", relatedTickets.get(r.getTicketId())));
+        }
+        List<Ticket> children = ticketMapper.selectList(new LambdaQueryWrapper<Ticket>()
+                .eq(Ticket::getParentId, id).orderByAsc(Ticket::getId));
+        Map<Long, String> userNames = loadUsernames(children.stream().map(Ticket::getHandlerId).toList());
+        List<Map<String, Object>> childVos = children.stream().map(c -> {
+            Map<String, Object> vo = new LinkedHashMap<>();
+            vo.put("id", c.getId());
+            vo.put("title", c.getTitle());
+            vo.put("status", c.getStatus());
+            vo.put("statusName", TicketStatus.descOf(c.getStatus()));
+            vo.put("priority", c.getPriority());
+            vo.put("handlerId", c.getHandlerId());
+            vo.put("handlerName", c.getHandlerId() == null ? null : userNames.get(c.getHandlerId()));
+            return vo;
+        }).toList();
+        long done = children.stream().filter(c -> c.getStatus() != null
+                && (c.getStatus() == TicketStatus.RESOLVED.getCode() || c.getStatus() == TicketStatus.CLOSED.getCode())).count();
+        List<Map<String, Object>> mergedFrom = ticketMapper.selectList(new LambdaQueryWrapper<Ticket>()
+                        .eq(Ticket::getMergeIntoId, id).orderByAsc(Ticket::getId)).stream()
+                .map(m -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("id", m.getId());
+                    item.put("title", m.getTitle());
+                    item.put("status", m.getStatus());
+                    return item;
+                }).toList();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ticketId", id);
+        result.put("relations", relationVos);
+        result.put("children", childVos);
+        result.put("childrenTotal", children.size());
+        result.put("childrenDone", done);
+        result.put("mergedIntoId", ticket.getMergeIntoId());
+        if (ticket.getMergeIntoId() != null) {
+            Ticket target = ticketMapper.selectById(ticket.getMergeIntoId());
+            if (target != null) {
+                Map<String, Object> mergedInto = new LinkedHashMap<>();
+                mergedInto.put("id", target.getId());
+                mergedInto.put("title", target.getTitle());
+                mergedInto.put("status", target.getStatus());
+                mergedInto.put("statusName", TicketStatus.descOf(target.getStatus()));
+                result.put("mergedInto", mergedInto);
+            }
+        }
+        result.put("mergedFrom", mergedFrom);
+        return result;
+    }
+
+    @Transactional
+    public Map<String, Object> addRelation(Long id, TicketRelationDtos.RelationRequest req, LoginUser operator) {
+        if (req == null || req.relatedTicketId() == null) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "relatedTicketId 不能为空");
+        }
+        int type = req.relationType() == null ? 0 : req.relationType();
+        if (type < 0 || type > 2) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "关联类型取值 0~2");
+        }
+        requireVisibleTicket(id, operator);
+        if (id.equals(req.relatedTicketId())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "不能关联工单自身");
+        }
+        Ticket target = requireTicket(req.relatedTicketId());
+        assertCanView(toVO(target), operator);
+        Long exists = ticketRelationMapper.selectCount(new LambdaQueryWrapper<TicketRelation>()
+                .eq(TicketRelation::getTicketId, id)
+                .eq(TicketRelation::getRelatedTicketId, req.relatedTicketId())
+                .eq(TicketRelation::getRelationType, type));
+        if (exists != null && exists > 0) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "已存在相同的关联关系");
+        }
+        TicketRelation relation = new TicketRelation();
+        relation.setTicketId(id);
+        relation.setRelatedTicketId(req.relatedTicketId());
+        relation.setRelationType(type);
+        relation.setCreateTime(LocalDateTime.now());
+        ticketRelationMapper.insert(relation);
+        addLog(id, operator.getId(), TicketOperation.LINK,
+                "关联工单 #" + req.relatedTicketId() + "（" + relationTypeName(type) + "）");
+        evictTicket(id);
+        auditService.record("TICKET_LINK", "TICKET", String.valueOf(id), "关联工单 #" + req.relatedTicketId());
+        return relationVo(relation, "OUT", target);
+    }
+
+    @Transactional
+    public void removeRelation(Long relationId, LoginUser operator) {
+        TicketRelation relation = ticketRelationMapper.selectById(relationId);
+        if (relation == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "关联关系不存在");
+        }
+        requireVisibleTicket(relation.getTicketId(), operator);
+        ticketRelationMapper.deleteById(relationId);
+        addLog(relation.getTicketId(), operator.getId(), TicketOperation.UNLINK, "取消关联工单 #" + relation.getRelatedTicketId());
+        evictTicket(relation.getTicketId());
+        evictTicket(relation.getRelatedTicketId());
+        auditService.record("TICKET_UNLINK", "TICKET", String.valueOf(relation.getTicketId()),
+                "取消关联工单 #" + relation.getRelatedTicketId());
+    }
+
+    /** 创建子任务：继承父单报单人与处理组，子单正常走工单流程 */
+    @Transactional
+    public TicketDetailVO createChild(Long id, TicketRelationDtos.ChildRequest req, LoginUser operator) {
+        Ticket parent = requireVisibleTicket(id, operator);
+        assertNotMerged(parent);
+        if (req == null || !StringUtils.hasText(req.title())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "子任务标题不能为空");
+        }
+        if (!StringUtils.hasText(req.description())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "子任务描述不能为空");
+        }
+        int priority = req.priority() != null ? req.priority() : (parent.getPriority() == null ? 1 : parent.getPriority());
+        if (priority < 0 || priority > 3) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "优先级取值 0~3");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        Ticket child = new Ticket();
+        child.setTitle(req.title().trim());
+        child.setDescription(req.description().trim());
+        child.setPriority(priority);
+        child.setStatus(TicketStatus.PENDING.getCode());
+        child.setCreatorId(parent.getCreatorId());
+        child.setGroupId(parent.getGroupId());
+        child.setParentId(id);
+        child.setReopenCount(0);
+        child.setSource("WEB");
+        child.setCreateTime(now);
+        child.setUpdateTime(now);
+        slaService.applyPolicy(child);
+        ticketMapper.insert(child);
+        addLog(child.getId(), operator.getId(), TicketOperation.CREATE, "创建子任务（父工单 #" + id + "）");
+        addLog(id, operator.getId(), TicketOperation.SUBTASK, "创建子任务 #" + child.getId() + "：" + child.getTitle());
+        ticketCache.addToBloom(child.getId());
+        grabStore.initStatus(child.getId(), TicketStatus.PENDING.getCode(), null);
+        publishClassifyAfterCommit(child.getId());
+        slaService.scheduleAfterCommit(child.getId());
+        if (req.handlerId() != null) {
+            assign(child.getId(), req.handlerId(), null, "子任务指派", operator);
+        }
+        evictTicket(id);
+        statsService.evict();
+        auditService.record("TICKET_SUBTASK", "TICKET", String.valueOf(id), "创建子任务 #" + child.getId());
+        return detailInternal(child.getId());
+    }
+
+    /** 合并重复工单：源单关闭并指向主单，写操作记录与公开评论；合并后源单禁止其它流转 */
+    @Transactional
+    public TicketDetailVO merge(Long id, TicketRelationDtos.MergeRequest req, LoginUser operator) {
+        if (req == null || req.targetTicketId() == null) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "请选择主工单");
+        }
+        if (id.equals(req.targetTicketId())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "不能将工单合并到自身");
+        }
+        Ticket source = requireTicket(id);
+        assertCanView(toVO(source), operator);
+        if (source.getMergeIntoId() != null) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "该工单已合并，不能重复合并");
+        }
+        Ticket target = requireTicket(req.targetTicketId());
+        assertCanView(toVO(target), operator);
+        if (target.getMergeIntoId() != null) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "目标工单已被合并，请选择主工单");
+        }
+        if (Integer.valueOf(TicketStatus.CLOSED.getCode()).equals(source.getStatus())) {
+            throw new BusinessException(ResultCode.TICKET_STATUS_INVALID, "已关闭工单不能合并");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        int rows = ticketMapper.update(null, new LambdaUpdateWrapper<Ticket>()
+                .eq(Ticket::getId, id)
+                .isNull(Ticket::getMergeIntoId)
+                .set(Ticket::getStatus, TicketStatus.CLOSED.getCode())
+                .set(Ticket::getMergeIntoId, req.targetTicketId())
+                .set(Ticket::getUpdateTime, now));
+        if (rows == 0) {
+            throw new BusinessException(ResultCode.TICKET_STATUS_INVALID, "工单状态已变更，请刷新后重试");
+        }
+        String extra = StringUtils.hasText(req.remark()) ? "：" + req.remark().trim() : "";
+        String text = "合并至工单 #" + req.targetTicketId() + extra;
+        addLog(id, operator.getId(), TicketOperation.MERGE, text);
+        TicketComment comment = new TicketComment();
+        comment.setTicketId(id);
+        comment.setUserId(operator.getId());
+        comment.setInternal(0);
+        comment.setContent("工单已合并至 #" + req.targetTicketId() + "「" + target.getTitle() + "」" + extra);
+        comment.setCreateTime(now);
+        ticketCommentMapper.insert(comment);
+        if (target.getHandlerId() != null && !target.getHandlerId().equals(operator.getId())) {
+            notify(target.getHandlerId(), "MERGE", "有重复工单合并到你的工单",
+                    "工单 #" + id + " 已合并至工单 #" + target.getId(), target.getId());
+        }
+        evictTicket(id);
+        evictTicket(target.getId());
+        statsService.evict();
+        auditService.record("TICKET_MERGE", "TICKET", String.valueOf(id), text);
+        return detailInternal(id);
+    }
+
+    /** 工单沉淀为知识草稿：不直接进向量库，待 kb:review 审核通过后由知识库模块索引 */
+    @Transactional
+    public KbDocument toKb(Long id, LoginUser operator) {
+        Ticket ticket = requireVisibleTicket(id, operator);
+        StringBuilder content = new StringBuilder();
+        content.append("标题：").append(ticket.getTitle()).append("\n")
+                .append("现象描述：").append(ticket.getDescription()).append("\n");
+        if (StringUtils.hasText(ticket.getCategory())) {
+            content.append("分类：").append(ticket.getCategory()).append("\n");
+        }
+        if (StringUtils.hasText(ticket.getAiSummary())) {
+            content.append("AI 摘要：").append(ticket.getAiSummary()).append("\n");
+        }
+        List<TicketOperationLog> logs = logMapper.selectList(new LambdaQueryWrapper<TicketOperationLog>()
+                .eq(TicketOperationLog::getTicketId, id).orderByAsc(TicketOperationLog::getCreateTime));
+        String remarks = logs.stream().filter(l -> StringUtils.hasText(l.getRemark()))
+                .map(l -> "- " + TicketOperation.labelOf(l.getOperation()) + "：" + l.getRemark())
+                .collect(Collectors.joining("\n"));
+        if (StringUtils.hasText(remarks)) {
+            content.append("处理过程：\n").append(remarks).append("\n");
+        }
+        String baseName = "工单 #" + id + " " + ticket.getTitle();
+        if (baseName.length() > 190) {
+            baseName = baseName.substring(0, 190);
+        }
+        String docName = baseName;
+        int suffix = 1;
+        while (kbDocumentMapper.selectCount(new LambdaQueryWrapper<KbDocument>().eq(KbDocument::getDocName, docName)) > 0) {
+            docName = baseName + "-" + (++suffix);
+        }
+        LocalDateTime now = LocalDateTime.now();
+        KbDocument doc = new KbDocument();
+        doc.setDocName(docName);
+        doc.setCategory(StringUtils.hasText(ticket.getCategory()) ? ticket.getCategory() : "工单沉淀");
+        // status=0 停用 + review_status=0 待审核：双重保证草稿不会被检索到
+        doc.setStatus(0);
+        doc.setReviewStatus(0);
+        doc.setSourceType("TICKET");
+        doc.setSourceId(id);
+        doc.setVersion(1);
+        doc.setChunkCount(0);
+        doc.setUploaderId(operator.getId());
+        doc.setContent(content.toString());
+        doc.setCreateTime(now);
+        doc.setUpdateTime(now);
+        kbDocumentMapper.insert(doc);
+        auditService.record("TICKET_TO_KB", "TICKET", String.valueOf(id), "沉淀知识草稿：" + docName);
+        return doc;
+    }
+
     // ==================== 内部工具 ====================
+
+    /** 被合并的源单只允许查看与评价，其它流转统一返回 40001 */
+    private void assertNotMerged(Ticket ticket) {
+        if (ticket.getMergeIntoId() != null) {
+            throw new BusinessException(ResultCode.TICKET_STATUS_INVALID,
+                    "该工单已合并至 #" + ticket.getMergeIntoId() + "，不能再执行该操作");
+        }
+    }
+
+    private void fireAutomation(String event, Long ticketId) {
+        AutomationService automationService = automationServiceProvider.getIfAvailable();
+        if (automationService == null) {
+            return;
+        }
+        try {
+            automationService.onEvent(event, ticketId);
+        } catch (Exception e) {
+            // 自动化是增强能力，执行失败不能影响工单主流程
+            log.warn("自动化规则执行失败（不影响主流程）: event={}, ticketId={}, reason={}", event, ticketId, e.getMessage());
+        }
+    }
+
+    private String relationTypeName(int type) {
+        return switch (type) {
+            case 1 -> "重复";
+            case 2 -> "被阻塞";
+            default -> "关联";
+        };
+    }
+
+    private Map<String, Object> relationVo(TicketRelation relation, String direction, Ticket related) {
+        Map<String, Object> vo = new LinkedHashMap<>();
+        vo.put("id", relation.getId());
+        vo.put("direction", direction);
+        vo.put("relationType", relation.getRelationType());
+        vo.put("relationTypeName", relationTypeName(relation.getRelationType() == null ? 0 : relation.getRelationType()));
+        vo.put("relatedTicketId", "OUT".equals(direction) ? relation.getRelatedTicketId() : relation.getTicketId());
+        vo.put("title", related == null ? null : related.getTitle());
+        vo.put("status", related == null ? null : related.getStatus());
+        vo.put("statusName", related == null ? null : TicketStatus.descOf(related.getStatus()));
+        vo.put("createTime", relation.getCreateTime());
+        return vo;
+    }
 
     public Ticket requireTicket(Long id) {
         Ticket ticket = ticketMapper.selectById(id);

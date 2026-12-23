@@ -37,6 +37,26 @@ public class KbController {
         return Result.ok(kbService.list());
     }
 
+    /** 待审核知识草稿（v3.1-K） */
+    @GetMapping("/drafts")
+    @PreAuthorize("hasAuthority('kb:review')")
+    public Result<List<Map<String, Object>>> drafts() {
+        return Result.ok(kbService.drafts());
+    }
+
+    @PostMapping("/documents/{id}/approve")
+    @PreAuthorize("hasAuthority('kb:review')")
+    public Result<Map<String, Object>> approve(@PathVariable Long id) {
+        return Result.ok(kbService.approve(id, SecurityUtils.getLoginUser()));
+    }
+
+    @PostMapping("/documents/{id}/reject")
+    @PreAuthorize("hasAuthority('kb:review')")
+    public Result<Map<String, Object>> reject(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
+        String remark = body == null || body.get("remark") == null ? null : String.valueOf(body.get("remark"));
+        return Result.ok(kbService.reject(id, remark, SecurityUtils.getLoginUser()));
+    }
+
     @PostMapping(value = "/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasAuthority('kb:manage')")
     public Result<Map<String, Object>> upload(@RequestParam(value = "file", required = false) MultipartFile file,

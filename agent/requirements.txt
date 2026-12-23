@@ -1,0 +1,10 @@
+# AI Agent 服务依赖（Python 3.11+，本地用 3.13 虚拟环境验证）
+fastapi>=0.115
+uvicorn[standard]>=0.30
+langgraph>=1.0
+langchain-openai>=1.0
+qdrant-client>=1.12
+httpx>=0.27
+python-multipart>=0.0.9
+python-dotenv>=1.0
+jieba>=0.42

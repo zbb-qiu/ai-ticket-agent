@@ -1,0 +1,121 @@
+import http from './http'
+
+// ---------- 认证 ----------
+export const authApi = {
+  login: (data: { username: string; password: string }) => http.post('/auth/login', data),
+  register: (data: { username: string; password: string }) => http.post('/auth/register', data),
+  me: () => http.get('/auth/me'),
+}
+
+// ---------- 工单 ----------
+export const ticketApi = {
+  page: (params: any) => http.get('/tickets', { params }),
+  pool: (params: any) => http.get('/tickets/pool', { params }),
+  create: (data: any) => http.post('/tickets', data),
+  detail: (id: number | string) => http.get(`/tickets/${id}`),
+  update: (id: number | string, data: any) => http.put(`/tickets/${id}`, data),
+  assign: (id: number | string, data: any) => http.post(`/tickets/${id}/assign`, data),
+  transfer: (id: number | string, data: any) => http.post(`/tickets/${id}/transfer`, data),
+  resolve: (id: number | string, remark?: string) => http.post(`/tickets/${id}/resolve`, { remark }),
+  accept: (id: number | string, remark?: string) => http.post(`/tickets/${id}/accept`, { remark }),
+  reject: (id: number | string, remark?: string) => http.post(`/tickets/${id}/reject`, { remark }),
+  close: (id: number | string, remark?: string) => http.post(`/tickets/${id}/close`, { remark }),
+  reopen: (id: number | string, remark?: string) => http.post(`/tickets/${id}/reopen`, { remark }),
+  rate: (id: number | string, data: any) => http.post(`/tickets/${id}/rate`, data),
+  classify: (id: number | string) => http.post(`/tickets/${id}/classify`),
+  grab: (id: number | string) => http.post(`/tickets/${id}/grab`),
+  comments: (id: number | string) => http.get(`/tickets/${id}/comments`),
+  addComment: (id: number | string, data: { content: string; internal: boolean }) =>
+    http.post(`/tickets/${id}/comments`, data),
+  uploadAttachment: (id: number | string, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return http.post(`/tickets/${id}/attachments`, fd)
+  },
+  downloadAttachment: (attachmentId: number | string) =>
+    http.get(`/attachments/${attachmentId}`, { responseType: 'blob' }),
+  aiSuggestion: (id: number | string) => http.post(`/tickets/${id}/ai/suggestion`),
+  aiSimilar: (id: number | string) => http.post(`/tickets/${id}/ai/similar`),
+  aiSummary: (id: number | string) => http.post(`/tickets/${id}/ai/summary`),
+  aiReplyDraft: (id: number | string) => http.post(`/tickets/${id}/ai/reply-draft`),
+}
+
+// ---------- AI 会话 ----------
+export const chatApi = {
+  sessions: (keyword?: string) => http.get('/chat/sessions', { params: { keyword } }),
+  createSession: (title?: string) => http.post('/chat/sessions', { title }),
+  renameSession: (id: number, title: string) => http.patch(`/chat/sessions/${id}`, { title }),
+  deleteSession: (id: number) => http.delete(`/chat/sessions/${id}`),
+  messages: (id: number) => http.get(`/chat/sessions/${id}/messages`),
+  feedback: (messageId: number, feedback: number) => http.post(`/chat/messages/${messageId}/feedback`, { feedback }),
+}
+
+// ---------- 知识库 ----------
+export const kbApi = {
+  list: () => http.get('/kb/documents'),
+  upload: (file: File, category: string) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('category', category)
+    return http.post('/kb/documents', fd)
+  },
+  setStatus: (id: number, status: number) => http.put(`/kb/documents/${id}/status`, { status }),
+  reindex: (id: number) => http.post(`/kb/documents/${id}/reindex`),
+  remove: (id: number) => http.delete(`/kb/documents/${id}`),
+  search: (question: string, topK = 5) => http.post('/kb/search', { question, topK }),
+}
+
+// ---------- 统计 ----------
+export const statsApi = {
+  overview: () => http.get('/stats/overview'),
+  trend: (days = 7) => http.get('/stats/trend', { params: { days } }),
+  categoryDist: () => http.get('/stats/category-dist'),
+  priorityDist: () => http.get('/stats/priority-dist'),
+  workload: () => http.get('/stats/workload'),
+}
+
+// ---------- 通知 ----------
+export const notificationApi = {
+  page: (params: any) => http.get('/notifications', { params }),
+  unreadCount: () => http.get('/notifications/unread-count'),
+  read: (ids: number[]) => http.post('/notifications/read', { ids }),
+  readAll: () => http.post('/notifications/read-all'),
+}
+
+// ---------- 用户下拉 ----------
+export const userApi = {
+  options: (params?: any) => http.get('/users/options', { params }),
+  list: (params?: any) => http.get('/users', { params }),
+}
+
+// ---------- 处理组 ----------
+export const deptApi = {
+  list: () => http.get('/departments'),
+  create: (data: any) => http.post('/admin/departments', data),
+  update: (id: number, data: any) => http.put(`/admin/departments/${id}`, data),
+  disable: (id: number) => http.delete(`/admin/departments/${id}`),
+}
+
+// ---------- 管理后台 ----------
+export const adminApi = {
+  users: (params: any) => http.get('/admin/users', { params }),
+  createUser: (data: any) => http.post('/admin/users', data),
+  updateUser: (id: number, data: any) => http.put(`/admin/users/${id}`, data),
+  disableUser: (id: number) => http.delete(`/admin/users/${id}`),
+  roles: () => http.get('/admin/roles'),
+  permissions: () => http.get('/admin/permissions'),
+  updateRolePerms: (code: string, perms: string[]) => http.put(`/admin/roles/${code}/permissions`, { perms }),
+  slaPolicies: () => http.get('/admin/sla-policies'),
+  createSla: (data: any) => http.post('/admin/sla-policies', data),
+  updateSla: (id: number, data: any) => http.put(`/admin/sla-policies/${id}`, data),
+  auditLogs: (params: any) => http.get('/admin/audit-logs', { params }),
+  aiLogs: (params: any) => http.get('/admin/ai/logs', { params }),
+  reindexTickets: () => http.post('/admin/ai/reindex-tickets'),
+}
+
+// ---------- 全局搜索 ----------
+export const searchApi = {
+  search: (keyword: string) => http.get('/search', { params: { keyword } }),
+}
+
+export { getToken, setToken } from './http'

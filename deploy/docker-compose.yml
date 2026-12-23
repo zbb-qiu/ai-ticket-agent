@@ -1,0 +1,188 @@
+# 全栈一键启动（阶段 G）：mysql / redis / rocketmq / minio / qdrant / agent / backend / frontend
+# 端口说明：宿主机 3306 / 6379 已被本机 MySQL、Redis 占用，容器端口映射到 13306 / 16379，避免冲突
+# 启动：docker compose up -d --build        停止：docker compose down        清空数据：docker compose down -v
+# 访问：前端 http://localhost:8088  后端 http://localhost:8080  接口文档 http://localhost:8080/swagger-ui.html
+name: ai-ticket-agent
+
+services:
+  mysql:
+    image: mysql:8.0.46
+    container_name: ticket-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-ticket123}
+      MYSQL_DATABASE: ticket_agent
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+08:00
+    ports:
+      - "${MYSQL_HOST_PORT:-13306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      # 仅在数据卷为空（首次启动）时自动执行：01 为 v1 基础表，02 为 v2 增量迁移（幂等）
+      - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./migration_v2.sql:/docker-entrypoint-initdb.d/02-migration_v2.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: ticket-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_HOST_PORT:-16379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  rocketmq-namesrv:
+    image: apache/rocketmq:5.3.4
+    container_name: ticket-rocketmq-namesrv
+    restart: unless-stopped
+    command: sh mqnamesrv
+    environment:
+      # 官方默认堆内存 4g/8g，本地开发调小，避免占满内存
+      JAVA_OPT_EXT: "-Xms256m -Xmx256m -Xmn128m"
+    ports:
+      - "9876:9876"
+    # 不挂载数据卷：官方镜像以 uid=3000(rocketmq) 运行，而 Docker 新建的命名卷属主是 root，
+    # 挂载后会因无写权限导致启动失败（Broker 退出码 253）；本地开发日志/存储放容器层即可
+
+  rocketmq-broker:
+    image: apache/rocketmq:5.3.4
+    container_name: ticket-rocketmq-broker
+    restart: unless-stopped
+    depends_on:
+      - rocketmq-namesrv
+    command: sh mqbroker -n rocketmq-namesrv:9876 -c /home/rocketmq/rocketmq-5.3.4/conf/broker.conf
+    environment:
+      JAVA_OPT_EXT: "-Xms512m -Xmx512m -Xmn256m"
+    ports:
+      - "10909:10909"
+      - "10911:10911"
+    volumes:
+      - ./rocketmq/broker.conf:/home/rocketmq/rocketmq-5.3.4/conf/broker.conf:ro
+
+  minio:
+    # MinIO 官方镜像已从 Docker Hub / quay.io 下架，改用社区同步镜像（Pigsty 维护）；
+    # 如本地已缓存 minio/minio 旧镜像，可替换回官方镜像，S3 协议完全兼容
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    container_name: ticket-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/minio/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  qdrant:
+    image: qdrant/qdrant:v1.20
+    container_name: ticket-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant-data:/qdrant/storage
+
+  # ---------------- 应用层（阶段 G：一条命令启动全栈） ----------------
+  agent:
+    build:
+      context: ../agent
+    container_name: ticket-agent
+    restart: unless-stopped
+    environment:
+      # 模型配置与 deploy/.env 保持一致；未配置 Key 时 Agent 自动进入 Mock 模式，保证无外网也能演示
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4.1-flash-1017}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3.7-text-embedding}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-knowledge_base}
+      BACKEND_BASE_URL: http://backend:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+    ports:
+      - "8000:8000"
+    depends_on:
+      qdrant:
+        condition: service_started
+
+  backend:
+    build:
+      context: ../backend
+    container_name: ticket-backend
+    restart: unless-stopped
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_DATABASE: ticket_agent
+      MYSQL_USERNAME: root
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-ticket123}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      ROCKETMQ_ENABLED: "true"
+      ROCKETMQ_NAMESRV: rocketmq-namesrv:9876
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      AGENT_BASE_URL: http://agent:8000
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-please-32bytes-min-0123456789}
+      CORS_ALLOWED_ORIGINS: http://localhost,http://127.0.0.1,http://localhost:8088,http://127.0.0.1:8088
+      AI_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4.1-flash-1017}
+    ports:
+      - "8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      rocketmq-broker:
+        condition: service_started
+      qdrant:
+        condition: service_started
+      agent:
+        condition: service_started
+
+  frontend:
+    build:
+      context: ../frontend
+    container_name: ticket-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-8088}:80"
+    depends_on:
+      backend:
+        condition: service_started
+
+volumes:
+  mysql-data:
+  redis-data:
+  minio-data:
+  qdrant-data:

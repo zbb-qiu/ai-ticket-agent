@@ -1,0 +1,27 @@
+# 环境变量与密钥
+.env
+**/.env
+
+# Java
+backend/target/
+*.class
+*.log
+
+# Python
+agent/__pycache__/
+agent/.venv/
+agent/.env
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# JMeter 结果文件与压测账号数据（大文件/含 token，不入库；报告结论写入 docs）
+jmeter/*.jtl
+jmeter/results/
+jmeter/data/

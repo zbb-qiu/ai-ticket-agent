@@ -1,0 +1,96 @@
+server:
+  port: ${SERVER_PORT:8080}
+  tomcat:
+    threads:
+      # 默认 200 线程 + accept-count 100 在 1000 并发瞬间会拒绝连接（Connection refused），按压测结果调大
+      max: ${TOMCAT_MAX_THREADS:400}
+      min-spare: 50
+    accept-count: 1000
+    max-connections: 10000
+
+spring:
+  application:
+    name: ticket-backend
+  # 认证完全由 JWT 过滤器完成，不需要 Spring Boot 默认的内存用户（避免启动日志打印随机密码）
+  autoconfigure:
+    exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    # 默认连 docker compose 起的 mysql（宿主机端口 13306，避免与本机 3306 冲突）
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:13306}/${MYSQL_DATABASE:ticket_agent}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:ticket123}
+  jackson:
+    time-zone: Asia/Shanghai
+    serialization:
+      write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      # 附件上传大小限制（业务层还会再校验一次，见 app.minio.max-file-size）
+      max-file-size: 10MB
+      max-request-size: 12MB
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+
+app:
+  jwt:
+    # HS256 密钥至少 32 字节，生产环境必须通过环境变量覆盖
+    secret: ${JWT_SECRET:dev-only-secret-change-me-please-32bytes-min-0123456789}
+    expire-minutes: ${JWT_EXPIRE_MINUTES:1440}
+  cors:
+    # 浏览器对同源 POST 也会带 Origin，前端用 127.0.0.1 或 localhost 访问都要放行，否则 POST 会被 CORS 拒绝（403）
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost,http://127.0.0.1}
+  cache:
+    # false 时使用 NoOpTicketCache（仅测试环境用），生产/联调保持 true
+    enabled: ${CACHE_ENABLED:true}
+  redis:
+    host: ${REDIS_HOST:127.0.0.1}
+    port: ${REDIS_PORT:16379}
+    password: ${REDIS_PASSWORD:}
+  minio:
+    endpoint: ${MINIO_ENDPOINT:http://127.0.0.1:9000}
+    access-key: ${MINIO_ACCESS_KEY:minioadmin}
+    secret-key: ${MINIO_SECRET_KEY:minioadmin123}
+    bucket: ${MINIO_BUCKET:ticket-attachments}
+    max-file-size: ${ATTACHMENT_MAX_FILE_SIZE:10485760}
+  rocketmq:
+    # 测试环境（H2 冒烟测试）置 false，不启动 Producer/Consumer 和补偿任务
+    enabled: ${ROCKETMQ_ENABLED:true}
+    namesrv: ${ROCKETMQ_NAMESRV:127.0.0.1:9876}
+    producer-group: ticket-grab-producer
+    consumer-group: grab-consumer-group
+  agent:
+    # Python Agent 服务地址；内部工具接口（/api/tools/**）用 X-Internal-Token 鉴权
+    base-url: ${AGENT_BASE_URL:http://127.0.0.1:8000}
+    internal-token: ${INTERNAL_TOKEN:dev-internal-token-change-me}
+  ai:
+    # AI 调用日志中记录的模型名（与 agent/.env 的 DEEPSEEK_MODEL 保持一致）
+    model: ${AI_MODEL:deepseek-v4.1-flash-1017}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+  api-docs:
+    path: /v3/api-docs
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  level:
+    com.itops.ticket: info
+    # 只打开 Mapper 的 SQL 日志，业务日志保持 info，压测时不会被 DEBUG 拖慢
+    com.itops.ticket.mapper: debug

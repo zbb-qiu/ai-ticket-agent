@@ -1,0 +1,39 @@
+package com.itops.ticket.controller;
+
+import com.itops.ticket.common.Result;
+import com.itops.ticket.dto.LoginRequest;
+import com.itops.ticket.dto.LoginResponse;
+import com.itops.ticket.dto.RegisterRequest;
+import com.itops.ticket.dto.UserVO;
+import com.itops.ticket.security.SecurityUtils;
+import com.itops.ticket.service.AuthService;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/auth")
+@RequiredArgsConstructor
+public class AuthController {
+
+    private final AuthService authService;
+
+    @PostMapping("/register")
+    public Result<UserVO> register(@Valid @RequestBody RegisterRequest request) {
+        return Result.ok(authService.register(request));
+    }
+
+    @PostMapping("/login")
+    public Result<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
+        return Result.ok(authService.login(request));
+    }
+
+    @GetMapping("/me")
+    public Result<UserVO> me() {
+        return Result.ok(authService.getById(SecurityUtils.getLoginUser().getId()));
+    }
+}

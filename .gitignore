@@ -8,7 +8,8 @@ backend/target/
 *.log
 
 # Python
-agent/__pycache__/
+**/__pycache__/
+*.pyc
 agent/.venv/
 agent/.env
 

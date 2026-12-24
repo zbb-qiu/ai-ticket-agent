@@ -19,3 +19,6 @@ app:
   approval:
     # 测试中禁用定时扫描的自动触发，用例通过 /api/approvals/scan-timeout 手动触发
     scan-initial-delay-ms: 3600000
+  rate-limit:
+    # 单测中关闭限流切面（多个测试类共享同一 IP，会触发登录 30 次/分钟上限）；限流逻辑由 RateLimitService 单测覆盖
+    enabled: false

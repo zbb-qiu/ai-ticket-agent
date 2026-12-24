@@ -8,6 +8,7 @@ import lombok.RequiredArgsConstructor;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -27,8 +28,15 @@ public class RateLimitAspect {
 
     private final RateLimitService rateLimitService;
 
+    /** 测试/应急可关闭限流切面；RateLimitService 本身仍可单测 */
+    @Value("${app.rate-limit.enabled:true}")
+    private boolean enabled;
+
     @Around("@annotation(rateLimit)")
     public Object around(ProceedingJoinPoint joinPoint, RateLimit rateLimit) throws Throwable {
+        if (!enabled) {
+            return joinPoint.proceed();
+        }
         String subject = resolveSubject(rateLimit.dimension());
         String key = rateLimit.key() + ":" + subject;
         if (!rateLimitService.tryAcquire(key, rateLimit.limit(), rateLimit.windowSeconds())) {

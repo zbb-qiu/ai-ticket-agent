@@ -25,6 +25,8 @@ public final class TicketOperation {
     public static final String UNLINK = "UNLINK";
     public static final String MERGE = "MERGE";
     public static final String SUBTASK = "SUBTASK";
+    /** v3.2：服务目录提单发起审批 */
+    public static final String SUBMIT_APPROVAL = "SUBMIT_APPROVAL";
 
     private static final Map<String, String> LABELS = Map.ofEntries(
             Map.entry(CREATE, "创建工单"),
@@ -41,7 +43,8 @@ public final class TicketOperation {
             Map.entry(LINK, "关联工单"),
             Map.entry(UNLINK, "取消关联"),
             Map.entry(MERGE, "合并工单"),
-            Map.entry(SUBTASK, "创建子任务")
+            Map.entry(SUBTASK, "创建子任务"),
+            Map.entry(SUBMIT_APPROVAL, "提交审批")
     );
 
     private TicketOperation() {

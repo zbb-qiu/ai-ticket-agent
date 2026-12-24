@@ -11,7 +11,8 @@ public final class CatalogDtos {
 
     public record SaveRequest(String name, String category, String description,
                               List<Map<String, Object>> formSchema,
-                              Integer defaultPriority, Long defaultGroupId, Boolean enabled, Integer sort) {
+                              Integer defaultPriority, Long defaultGroupId, Long approvalTemplateId,
+                              Boolean enabled, Integer sort) {
     }
 
     public record StatusRequest(Boolean enabled) {

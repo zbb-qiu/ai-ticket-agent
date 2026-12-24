@@ -199,6 +199,38 @@ check("带目录提单自动带入默认优先级与目录名",
 r = c.get("/api/catalog", headers=H(emp_t))
 check("员工可浏览启用目录", r.json().get("code") == 0 and any(x["id"] == catalog_id for x in r.json()["data"]), r.text[:150])
 
+# 服务目录接入审批（SERVICE_REQUEST）
+r = c.post("/api/approval/templates", headers=H(admin_t), json={
+    "name": f"验收服务申请审批-{stamp}", "bizType": "SERVICE_REQUEST", "enabled": True,
+    "nodes": [{"nodeName": "服务台审批", "approverType": "USER", "approverValue": "1"}]})
+srv_tpl = ((r.json().get("data") or {}).get("template") or {}).get("id")
+check("创建 SERVICE_REQUEST 审批模板", r.json().get("code") == 0 and srv_tpl, r.text[:150])
+r = c.post("/api/catalog/manage", headers=H(admin_t), json={
+    "name": f"权限开通申请-{stamp}", "category": "账号权限", "description": "需审批",
+    "formSchema": [{"key": "reason", "label": "申请原因", "type": "text", "required": True}],
+    "defaultPriority": 1, "approvalTemplateId": srv_tpl, "enabled": True})
+approval_catalog = (r.json().get("data") or {}).get("id")
+check("服务目录项绑定审批模板",
+      r.json().get("code") == 0 and (r.json().get("data") or {}).get("approvalTemplateId") == srv_tpl, r.text[:150])
+r = c.post("/api/tickets", headers=H(emp_t), json={"catalogId": approval_catalog, "formData": {"reason": "新员工入职"}})
+ap_ticket = r.json().get("data") or {}
+check("目录提单进入审批中（approvalStatus=1）",
+      r.json().get("code") == 0 and ap_ticket.get("approvalStatus") == 1 and ap_ticket.get("approvalInstanceId"), r.text[:200])
+r = c.get("/api/tickets/pool", headers=H(eng_t), params={"keyword": f"权限开通申请-{stamp}"})
+check("审批中的工单不进入抢单池", r.json().get("code") == 0 and (r.json().get("data") or {}).get("total", 1) == 0, r.text[:150])
+r = c.post(f"/api/approvals/{ap_ticket.get('approvalInstanceId')}/approve", headers=H(admin_t), json={"comment": "同意"})
+check("审批通过回调推进服务申请", r.json().get("code") == 0, r.text[:150])
+r = c.get(f"/api/tickets/{ap_ticket.get('id')}", headers=H(emp_t))
+check("审批通过后工单进入待处理（approvalStatus=0）",
+      (r.json().get("data") or {}).get("approvalStatus") == 0 and (r.json().get("data") or {}).get("status") == 0, r.text[:200])
+r = c.post("/api/tickets", headers=H(emp_t), json={"catalogId": approval_catalog, "formData": {"reason": "测试驳回"}})
+ap_ticket2 = r.json().get("data") or {}
+r = c.post(f"/api/approvals/{ap_ticket2.get('approvalInstanceId')}/reject", headers=H(admin_t), json={"comment": "材料不全"})
+check("服务申请驳回", r.json().get("code") == 0, r.text[:150])
+r = c.get(f"/api/tickets/{ap_ticket2.get('id')}", headers=H(emp_t))
+check("审批驳回后工单自动取消（status=4, approvalStatus=2）",
+      (r.json().get("data") or {}).get("status") == 4 and (r.json().get("data") or {}).get("approvalStatus") == 2, r.text[:200])
+
 print("== 6. 自动化规则引擎 ==")
 r = c.post("/api/automations", headers=H(admin_t), json={
     "name": f"验收-紧急工单降级-{stamp}", "description": "验收脚本", "triggerEvent": "TICKET_CREATED",

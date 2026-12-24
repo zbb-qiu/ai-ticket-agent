@@ -521,6 +521,92 @@ class V3BusinessFlowTest {
     }
 
     @Test
+    void serviceCatalogApprovalFlow() throws Exception {
+        String adminToken = login("admin", "admin123");
+        String employeeToken = login("employee", "employee123");
+        String engineerToken = login("engineer", "engineer123");
+        long engineerId = userIdOf("engineer", "engineer123");
+
+        // 1. SERVICE_REQUEST 审批模板（单节点管理员）
+        MvcResult tplRes = mockMvc.perform(post("/api/approval/templates")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"服务申请审批模板\",\"bizType\":\"SERVICE_REQUEST\",\"enabled\":true,"
+                                + "\"nodes\":[{\"nodeName\":\"服务台审批\",\"approverType\":\"USER\",\"approverValue\":\"1\"}]}"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        long templateId = read(tplRes).path("data").path("template").path("id").asLong();
+
+        // 2. 服务目录绑定审批模板
+        MvcResult catRes = mockMvc.perform(post("/api/catalog/manage")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"权限开通申请\",\"category\":\"账号权限\",\"description\":\"需审批\","
+                                + "\"formSchema\":[{\"key\":\"reason\",\"label\":\"申请原因\",\"type\":\"text\",\"required\":true}],"
+                                + "\"defaultPriority\":1,\"approvalTemplateId\":" + templateId + ",\"enabled\":true}"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.approvalTemplateId").value(templateId))
+                .andReturn();
+        long catalogId = read(catRes).path("data").path("id").asLong();
+
+        // 3. 员工按目录提单 -> 生成审批实例，工单处于审批中
+        MvcResult createRes = mockMvc.perform(post("/api/tickets")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"catalogId\":" + catalogId + ",\"formData\":{\"reason\":\"新员工入职\"},\"source\":\"WEB\"}"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.approvalStatus").value(1))
+                .andExpect(jsonPath("$.data.approvalInstanceId").isNumber())
+                .andReturn();
+        JsonNode created = read(createRes).path("data");
+        long ticketId = created.path("id").asLong();
+        long instanceId = created.path("approvalInstanceId").asLong();
+
+        // 4. 审批中：不可指派、不进入抢单池
+        mockMvc.perform(post("/api/tickets/" + ticketId + "/assign")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"handlerId\":" + engineerId + "}"))
+                .andExpect(jsonPath("$.code").value(40000));
+        mockMvc.perform(get("/api/tickets/pool").param("keyword", "权限开通申请")
+                        .header("Authorization", "Bearer " + engineerToken))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.total").value(0));
+
+        // 5. 审批通过 -> approvalStatus 归 0，进入抢单池
+        mockMvc.perform(post("/api/approvals/" + instanceId + "/approve")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"comment\":\"同意开通\"}"))
+                .andExpect(jsonPath("$.code").value(0));
+        mockMvc.perform(get("/api/tickets/" + ticketId).header("Authorization", "Bearer " + employeeToken))
+                .andExpect(jsonPath("$.data.approvalStatus").value(0))
+                .andExpect(jsonPath("$.data.status").value(0));
+        mockMvc.perform(get("/api/tickets/pool").param("keyword", "权限开通申请")
+                        .header("Authorization", "Bearer " + engineerToken))
+                .andExpect(jsonPath("$.data.total").value(1));
+
+        // 6. 驳回路径：第二张申请被驳回 -> 工单自动取消（status=4，approvalStatus=2）
+        MvcResult createRes2 = mockMvc.perform(post("/api/tickets")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"catalogId\":" + catalogId + ",\"formData\":{\"reason\":\"测试驳回\"},\"source\":\"WEB\"}"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        JsonNode created2 = read(createRes2).path("data");
+        long ticketId2 = created2.path("id").asLong();
+        long instanceId2 = created2.path("approvalInstanceId").asLong();
+        mockMvc.perform(post("/api/approvals/" + instanceId2 + "/reject")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"comment\":\"材料不全\"}"))
+                .andExpect(jsonPath("$.code").value(0));
+        mockMvc.perform(get("/api/tickets/" + ticketId2).header("Authorization", "Bearer " + employeeToken))
+                .andExpect(jsonPath("$.data.approvalStatus").value(2))
+                .andExpect(jsonPath("$.data.status").value(4));
+    }
+
+    @Test
     void rateLimitSlidingWindowFallback() {
         // 测试环境 cache.enabled=false，走本地固定窗口降级实现
         String key = "ut:rate:" + System.nanoTime();

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.itops.ticket.ai.AgentClient;
+import com.itops.ticket.approval.ApprovalService;
 import com.itops.ticket.ai.ClassifyProducer;
 import com.itops.ticket.ai.ClassifyResult;
 import com.itops.ticket.automation.AutomationService;
@@ -105,6 +106,8 @@ public class TicketService {
     private final ObjectProvider<ClassifyProducer> classifyProducerProvider;
     /** 用 ObjectProvider 延迟解析，避免 AutomationService → TicketService 形成构造期循环依赖 */
     private final ObjectProvider<AutomationService> automationServiceProvider;
+    /** 服务目录绑定审批模板时，建单后发起 SERVICE_REQUEST 审批 */
+    private final ApprovalService approvalService;
 
     // ==================== 建单 ====================
 
@@ -137,6 +140,7 @@ public class TicketService {
         ticket.setStatus(TicketStatus.PENDING.getCode());
         ticket.setCreatorId(operator.getId());
         ticket.setReopenCount(0);
+        ticket.setApprovalStatus(0);
         ticket.setSource(StringUtils.hasText(request.getSource()) ? request.getSource().trim().toUpperCase() : "WEB");
         ticket.setCreateTime(now);
         ticket.setUpdateTime(now);
@@ -145,6 +149,18 @@ public class TicketService {
         ticketMapper.insert(ticket);
 
         addLog(ticket.getId(), operator.getId(), TicketOperation.CREATE, "创建工单");
+        // 服务目录绑定审批模板时：建单后立即发起审批，审批中的工单不进入抢单池、不可指派/关闭
+        Long approvalTemplateId = ticket.getCatalogId() == null ? null
+                : serviceCatalogService.approvalTemplateIdOf(ticket.getCatalogId());
+        if (approvalTemplateId != null) {
+            var instance = approvalService.start("SERVICE_REQUEST", ticket.getId(), approvalTemplateId,
+                    "服务申请审批：" + ticket.getTitle(), operator.getId());
+            ticketMapper.update(null, new LambdaUpdateWrapper<Ticket>()
+                    .eq(Ticket::getId, ticket.getId())
+                    .set(Ticket::getApprovalStatus, 1)
+                    .set(Ticket::getApprovalInstanceId, instance.getId()));
+            addLog(ticket.getId(), operator.getId(), TicketOperation.SUBMIT_APPROVAL, "提交服务申请审批");
+        }
         // 新工单加入布隆过滤器，避免详情接口把刚创建的工单误判为不存在
         ticketCache.addToBloom(ticket.getId());
         // 初始化抢单状态缓存 ticket:status:{id}（Hash：status / handlerId），供抢单判断与预占使用
@@ -316,7 +332,9 @@ public class TicketService {
             });
             case "mine" -> wrapper.and(q -> q.eq(Ticket::getCreatorId, me).or().eq(Ticket::getHandlerId, me));
             case "pool" -> {
-                wrapper.eq(Ticket::getStatus, TicketStatus.PENDING.getCode());
+                wrapper.eq(Ticket::getStatus, TicketStatus.PENDING.getCode())
+                        // 服务申请审批中的工单不进入抢单池
+                        .ne(Ticket::getApprovalStatus, 1);
                 if (dept != null) {
                     wrapper.and(q -> q.eq(Ticket::getGroupId, dept).or().isNull(Ticket::getGroupId));
                 }
@@ -481,6 +499,7 @@ public class TicketService {
     public TicketDetailVO assign(Long id, Long handlerId, Long groupId, String remark, LoginUser operator) {
         Ticket ticket = requireTicket(id);
         assertNotMerged(ticket);
+        assertNotInApproval(ticket);
         int current = ticket.getStatus();
         if (current != TicketStatus.PENDING.getCode() && current != TicketStatus.PROCESSING.getCode()) {
             throw new BusinessException(ResultCode.TICKET_STATUS_INVALID,
@@ -535,6 +554,7 @@ public class TicketService {
     public TicketDetailVO transfer(Long id, TransferRequest request, LoginUser operator) {
         Ticket ticket = requireTicket(id);
         assertNotMerged(ticket);
+        assertNotInApproval(ticket);
         int current = ticket.getStatus();
         if (current != TicketStatus.PENDING.getCode() && current != TicketStatus.PROCESSING.getCode()) {
             throw new BusinessException(ResultCode.TICKET_STATUS_INVALID,
@@ -707,6 +727,7 @@ public class TicketService {
     public TicketDetailVO close(Long id, String remark, LoginUser operator) {
         Ticket ticket = requireTicket(id);
         assertNotMerged(ticket);
+        assertNotInApproval(ticket);
         int current = ticket.getStatus();
         boolean cancel = current == TicketStatus.PENDING.getCode();
         if (!cancel && current != TicketStatus.RESOLVED.getCode()) {
@@ -1143,6 +1164,13 @@ public class TicketService {
     // ==================== 内部工具 ====================
 
     /** 被合并的源单只允许查看与评价，其它流转统一返回 40001 */
+    /** 服务申请审批中的工单禁止指派/转派/关闭，避免审批未通过就被处理 */
+    private void assertNotInApproval(Ticket ticket) {
+        if (ticket.getApprovalStatus() != null && ticket.getApprovalStatus() == 1) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "服务申请审批中，暂不可操作");
+        }
+    }
+
     private void assertNotMerged(Ticket ticket) {
         if (ticket.getMergeIntoId() != null) {
             throw new BusinessException(ResultCode.TICKET_STATUS_INVALID,

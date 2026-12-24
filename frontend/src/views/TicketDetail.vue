@@ -16,6 +16,8 @@
               <a-tag v-if="ticket.source === 'AI'" color="purple">AI 来源</a-tag>
               <a-tag v-if="ticket.source === 'ALERT'" color="red">监控告警</a-tag>
               <a-tag v-if="ticket.catalogName" color="cyan">服务目录：{{ ticket.catalogName }}</a-tag>
+              <a-tag v-if="ticket.approvalStatus === 1" color="orange">服务申请审批中</a-tag>
+              <a-tag v-if="ticket.approvalStatus === 2" color="red">审批驳回</a-tag>
               <a-tag v-if="ticket.parentId" color="blue">子任务（父单 #{{ ticket.parentId }}）</a-tag>
               <a-tag v-if="ticket.mergeIntoId" color="default">已合并至 #{{ ticket.mergeIntoId }}</a-tag>
             </a-space>
@@ -490,12 +492,13 @@ const isHandler = computed(() => ticket.value && ticket.value.handlerId === curr
 const isManager = computed(() => userStore.isManager)
 
 // ---------- 按钮可见性（权限点 + 状态 + 归属，最终以后端校验为准） ----------
+const inApproval = computed(() => ticket.value?.approvalStatus === 1)
 const canGrab = computed(
-  () => ticket.value?.status === 0 && !ticket.value?.handlerId && userStore.hasPerm('ticket:grab')
+  () => ticket.value?.status === 0 && !ticket.value?.handlerId && !inApproval.value && userStore.hasPerm('ticket:grab')
 )
-const canAssign = computed(() => ticket.value?.status === 0 && userStore.hasPerm('ticket:assign'))
+const canAssign = computed(() => ticket.value?.status === 0 && !inApproval.value && userStore.hasPerm('ticket:assign'))
 const canTransfer = computed(
-  () => [0, 1].includes(ticket.value?.status) && userStore.hasPerm('ticket:transfer')
+  () => [0, 1].includes(ticket.value?.status) && !inApproval.value && userStore.hasPerm('ticket:transfer')
 )
 const canResolve = computed(
   () =>
@@ -513,6 +516,7 @@ const canReject = computed(() => canAccept.value)
 const canClose = computed(
   () =>
     [0, 3].includes(ticket.value?.status) &&
+    !inApproval.value &&
     userStore.hasPerm('ticket:close') &&
     (isManager.value || isCreator.value)
 )

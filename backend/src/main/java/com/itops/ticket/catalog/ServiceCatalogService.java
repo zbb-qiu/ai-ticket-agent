@@ -7,9 +7,11 @@ import com.itops.ticket.common.BusinessException;
 import com.itops.ticket.common.ResultCode;
 import com.itops.ticket.dto.CatalogDtos;
 import com.itops.ticket.dto.TicketCreateRequest;
+import com.itops.ticket.entity.ApprovalTemplate;
 import com.itops.ticket.entity.ServiceCatalog;
 import com.itops.ticket.entity.Ticket;
 import com.itops.ticket.entity.User;
+import com.itops.ticket.mapper.ApprovalTemplateMapper;
 import com.itops.ticket.mapper.ServiceCatalogMapper;
 import com.itops.ticket.mapper.UserMapper;
 import com.itops.ticket.security.LoginUser;
@@ -40,6 +42,7 @@ public class ServiceCatalogService {
     private static final int MAX_FIELDS = 20;
 
     private final ServiceCatalogMapper catalogMapper;
+    private final ApprovalTemplateMapper approvalTemplateMapper;
     private final UserMapper userMapper;
     private final ObjectMapper objectMapper;
     private final AuditService auditService;
@@ -79,6 +82,16 @@ public class ServiceCatalogService {
         } catch (Exception e) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "表单定义不是合法 JSON");
         }
+        Long approvalTemplateId = req.approvalTemplateId();
+        if (approvalTemplateId != null) {
+            ApprovalTemplate template = approvalTemplateMapper.selectById(approvalTemplateId);
+            if (template == null || template.getEnabled() == null || template.getEnabled() != 1) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "绑定的审批模板不存在或已停用");
+            }
+            if (!"SERVICE_REQUEST".equalsIgnoreCase(template.getBizType())) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "服务目录只能绑定业务类型为 SERVICE_REQUEST 的审批模板");
+            }
+        }
         LocalDateTime now = LocalDateTime.now();
         ServiceCatalog catalog;
         if (id == null) {
@@ -93,6 +106,7 @@ public class ServiceCatalogService {
         catalog.setFormSchema(schemaJson);
         catalog.setDefaultPriority(req.defaultPriority() == null ? 1 : req.defaultPriority());
         catalog.setDefaultGroupId(req.defaultGroupId());
+        catalog.setApprovalTemplateId(approvalTemplateId);
         catalog.setEnabled(req.enabled() == null ? 1 : (req.enabled() ? 1 : 0));
         catalog.setSort(req.sort() == null ? 0 : req.sort());
         catalog.setUpdateTime(now);
@@ -179,6 +193,15 @@ public class ServiceCatalogService {
         }
     }
 
+    /** 返回目录项绑定的审批模板 ID（无审批返回 null） */
+    public Long approvalTemplateIdOf(Long catalogId) {
+        if (catalogId == null) {
+            return null;
+        }
+        ServiceCatalog catalog = catalogMapper.selectById(catalogId);
+        return catalog == null ? null : catalog.getApprovalTemplateId();
+    }
+
     /** 仅返回目录名称，供工单详情展示来源，不存在时返回 null 不抛异常 */
     public String nameOf(Long id) {
         if (id == null) {
@@ -250,6 +273,7 @@ public class ServiceCatalogService {
         vo.put("formSchema", parseSchema(catalog.getFormSchema()));
         vo.put("defaultPriority", catalog.getDefaultPriority());
         vo.put("defaultGroupId", catalog.getDefaultGroupId());
+        vo.put("approvalTemplateId", catalog.getApprovalTemplateId());
         vo.put("enabled", catalog.getEnabled());
         vo.put("sort", catalog.getSort());
         vo.put("createTime", catalog.getCreateTime());

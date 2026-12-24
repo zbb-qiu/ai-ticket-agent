@@ -28,6 +28,9 @@ public class ServiceCatalog {
 
     private Long defaultGroupId;
 
+    /** 绑定的审批模板ID（bizType=SERVICE_REQUEST），空表示无需审批 */
+    private Long approvalTemplateId;
+
     private Integer enabled;
 
     private Integer sort;

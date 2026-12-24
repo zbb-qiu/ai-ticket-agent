@@ -31,7 +31,7 @@
 | 轻量审批引擎 | 模板 / 节点 / 实例 / 任务 / 留痕五表；节点串行，审批人支持 `ROLE` / `USER` / `LEADER` 三种解析方式；`ApprovalCallback` SPI（`onApproved` / `onRejected` / `onWithdrawn`）供业务方接入；条件更新防并发重复审批；节点可配审批时限（分钟）与超时动作（`REMIND` 催办 / `AUTO_APPROVE` 自动通过），`@Scheduled` 每分钟扫描 + `POST /api/approvals/scan-timeout` 手动补偿，条件更新保证只催办一次 |
 | 变更管理 | 草稿 → 待审批 → 已批准 → 实施中 → 已完成（含已驳回 / 已取消）；普通 / 标准变更须绑定 ≥ 2 节点审批模板，审批结果通过回调自动流转状态；关联受影响 CI；提交时对同一 CI 的重叠窗口做冲突检测（`SELECT ... FOR UPDATE` 行锁串行 + 区间重叠判定，冲突返回 40906），提供变更日历 |
 | CMDB 配置项 | `ci_item` / `ci_relation` / `ci_link`；ciType 白名单（SERVER/NETWORK/APP/DB/ENDPOINT/OTHER），关系类型 0~3；建关系 BFS 成环检测（40006）；影响分析返回下游节点、未关闭工单与在途变更；被引用配置项禁止删除（40904） |
-| 服务目录 | `service_catalog` 维护动态表单（字段类型白名单 text/textarea/select/radio/number/date，≤20 字段）；前端「服务目录」卡片选择 → 动态表单提单 → 后端按 schema 校验必填/选项/数字并自动生成标题、带入默认优先级与处理组 |
+| 服务目录 | `service_catalog` 维护动态表单（字段类型白名单 text/textarea/select/radio/number/date，≤20 字段）；前端「服务目录」卡片选择 → 动态表单提单 → 后端按 schema 校验必填/选项/数字并自动生成标题、带入默认优先级与处理组；目录项可绑定 `SERVICE_REQUEST` 审批模板：提单后自动发起审批（`approvalStatus=1`），审批中不进抢单池、不可指派/转派/关闭，通过后进入待处理，驳回自动取消工单 |
 
 ### 1.3 平台能力增强（v3.1）
 
@@ -96,7 +96,7 @@ docker compose ps             # 等待 ticket-backend / ticket-agent 变为 runn
 
 首次启动说明：
 
-- MySQL 数据卷为空时按 `deploy/init.sql`（v1 基础表）→ `deploy/migration_v2.sql`（v2 增量）→ `deploy/migration_v3.sql`（v3 增量）→ `deploy/migration_v4.sql`（v3.2 审批超时列）顺序初始化，均为幂等脚本；
+- MySQL 数据卷为空时按 `deploy/init.sql`（v1 基础表）→ `deploy/migration_v2.sql`（v2 增量）→ `deploy/migration_v3.sql`（v3 增量）→ `deploy/migration_v4.sql`（审批超时列）→ `deploy/migration_v5.sql`（服务目录审批列）顺序初始化，均为幂等脚本；
 - 后端启动时 `DataInitializer` 幂等写入处理组、45 个权限点、默认 SLA 策略、审批模板、分类技能映射与 4 个演示账号，并补齐存量用户 `dept_id/enabled`；
 - 后端镜像内 Maven 使用阿里云镜像（`backend/docker-maven-settings.xml`），本机实测全量构建约 2 分钟；首次 `docker compose up` 还需拉取中间件镜像；
 - Nginx 已对 `/api` 关闭代理缓冲（`proxy_buffering off`），AI 对话的 SSE 流式输出可直接透传。
@@ -120,6 +120,7 @@ docker compose ps             # 等待 ticket-backend / ticket-agent 变为 runn
 docker exec -i ticket-mysql mysql -uroot -pticket123 ticket_agent < deploy/migration_v2.sql
 docker exec -i ticket-mysql mysql -uroot -pticket123 ticket_agent < deploy/migration_v3.sql
 docker exec -i ticket-mysql mysql -uroot -pticket123 ticket_agent < deploy/migration_v4.sql
+docker exec -i ticket-mysql mysql -uroot -pticket123 ticket_agent < deploy/migration_v5.sql
 docker compose up -d --build backend frontend
 ```
 
@@ -277,7 +278,7 @@ ai-ticket-agent/
 ├─ frontend/                Vue3 + Ant Design Vue 4 + ant-design-x-vue + ECharts
 │  ├─ src/views/            Tickets / Problems / Changes / Approvals / Cmdb / Catalog / Automation / Oncall / KnowledgeBase / Stats ...
 │  └─ Dockerfile
-├─ deploy/                  docker-compose.yml / init.sql / migration_v2.sql / migration_v3.sql / migration_v4.sql / .env.example / rocketmq/broker.conf
+├─ deploy/                  docker-compose.yml / init.sql / migration_v2.sql / migration_v3.sql / migration_v4.sql / migration_v5.sql / .env.example / rocketmq/broker.conf
 ├─ scripts/                 verify_v2.py / verify_v3.py / loadtest_v2.py
 ├─ jmeter/                  压测脚本与数据准备脚本
 ├─ docs/                    architecture.md / 压测报告.md / 启动说明.md / 开发偏差与决策记录.md / screenshots/
@@ -331,7 +332,7 @@ v3.0 / v3.1 新页面：
 
 - **AI 依赖外部 Key**：未配置 `DEEPSEEK_API_KEY` 时 Agent 以 Mock 模式运行（分类/建议/摘要为规则模板），配置后切换真实模型；Embedding 维度需与 Qdrant collection 一致（默认 1024）。
 - **Webhook 鉴权**：推荐 HMAC-SHA256 签名模式（`WEBHOOK_SECRET`），无签名头时回退共享 Token（`WEBHOOK_TOKEN`）；默认值为开发用占位串，部署时务必覆盖；未实现 IP 白名单与失败重试队列。`WEBHOOK_AUTO_CLOSE` 默认 `true`（resolved 自动关单），设为 `false` 时仅追加恢复评论。
-- **旧数据卷升级**：v1/v2/v3 存量库需手动执行 `deploy/migration_v3.sql` 与 `deploy/migration_v4.sql`（幂等），否则缺少 v3 表/新列与审批超时字段。
+- **旧数据卷升级**：v1/v2/v3 存量库需手动执行 `deploy/migration_v3.sql`、`deploy/migration_v4.sql`、`deploy/migration_v5.sql`（幂等），否则缺少 v3 表/新列、审批超时与目录审批字段。
 - **单机演示环境**：RocketMQ 单 Master、MySQL 单实例、后端单实例；生产化需补集群、限流降级、密钥托管与 HTTPS。
 - **CSAT 聚合在应用层**：为兼容 H2 测试库，满意度分组统计在 Java 侧聚合，数据量增大后应下推 SQL。
 - **SSE 连接断开日志**：浏览器关闭页面时后端可能打印 `AsyncRequestNotUsableException` 等连接关闭噪音，不影响业务。

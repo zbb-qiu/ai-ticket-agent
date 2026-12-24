@@ -60,4 +60,9 @@ public class TicketVO {
     private Long mergeIntoId;
 
     private String alertKey;
+
+    /** 服务目录审批状态：0 无需审批/已通过 1 审批中 2 已驳回 */
+    private Integer approvalStatus;
+
+    private Long approvalInstanceId;
 }

@@ -74,6 +74,11 @@ public class GrabService {
                 grabStore.releaseIdem(userId, ticketId);
                 throw new BusinessException(ResultCode.TICKET_NOT_FOUND);
             }
+            // 服务目录申请审批中的工单不允许抢单（审批通过后 approval_status 归 0 才可抢）
+            if (ticket.getApprovalStatus() != null && ticket.getApprovalStatus() == 1) {
+                grabStore.releaseIdem(userId, ticketId);
+                throw new BusinessException(ResultCode.TICKET_ALREADY_GRABBED, "服务申请审批中，暂不可抢单");
+            }
             GrabStatus status = grabStore.getStatus(ticketId);
             if (status == null || status.status() != ticket.getStatus()) {
                 grabStore.initStatus(ticketId, ticket.getStatus(), ticket.getHandlerId());

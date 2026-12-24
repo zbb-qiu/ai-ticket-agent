@@ -42,7 +42,10 @@
               </a-space>
             </template>
             <template #extra>
-              <a-tag color="blue">{{ item.category || '其他' }}</a-tag>
+              <a-space>
+                <a-tag v-if="item.approvalTemplateId" color="orange">需审批</a-tag>
+                <a-tag color="blue">{{ item.category || '其他' }}</a-tag>
+              </a-space>
             </template>
             <div class="desc">{{ item.description || '暂无描述' }}</div>
             <div class="meta">
@@ -137,26 +140,35 @@
           <a-input v-model:value="editForm.description" :maxlength="200" placeholder="展示在申请弹窗顶部，说明申请条件与注意事项" />
         </a-form-item>
         <a-row :gutter="16">
-          <a-col :span="8">
+          <a-col :span="6">
             <a-form-item label="默认优先级">
               <a-select v-model:value="editForm.defaultPriority">
                 <a-select-option v-for="p in PRIORITY_OPTIONS" :key="p.value" :value="p.value">{{ p.label }}</a-select-option>
               </a-select>
             </a-form-item>
           </a-col>
-          <a-col :span="8">
+          <a-col :span="6">
             <a-form-item label="默认处理组">
               <a-select v-model:value="editForm.defaultGroupId" allow-clear placeholder="可选">
                 <a-select-option v-for="d in depts" :key="d.id" :value="d.id">{{ d.name }}</a-select-option>
               </a-select>
             </a-form-item>
           </a-col>
-          <a-col :span="4">
+          <a-col :span="6">
+            <a-form-item label="审批模板（可选）">
+              <a-select v-model:value="editForm.approvalTemplateId" allow-clear placeholder="不选则无需审批">
+                <a-select-option v-for="t in approvalTemplates" :key="t.template.id" :value="t.template.id">
+                  {{ t.template.name }}（{{ (t.nodes || []).length }} 级）
+                </a-select-option>
+              </a-select>
+            </a-form-item>
+          </a-col>
+          <a-col :span="3">
             <a-form-item label="排序">
               <a-input-number v-model:value="editForm.sort" :min="0" style="width: 100%" />
             </a-form-item>
           </a-col>
-          <a-col :span="4">
+          <a-col :span="3">
             <a-form-item label="启用">
               <a-switch v-model:checked="editForm.enabled" />
             </a-form-item>
@@ -193,7 +205,7 @@ import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { AppstoreOutlined, PlusOutlined, ReloadOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import { useUserStore } from '@/stores/user'
-import { catalogApi, deptApi, ticketApi } from '@/api'
+import { approvalApi, catalogApi, deptApi, ticketApi } from '@/api'
 import { PRIORITY_OPTIONS, priorityMeta } from '@/utils/format'
 import DynamicFormFields from '@/components/DynamicFormFields.vue'
 
@@ -289,12 +301,19 @@ const manageColumns = [
   { title: '操作', key: 'action', width: 140 },
 ]
 
+const approvalTemplates = ref<any[]>([])
+
 async function loadAll() {
   manageLoading.value = true
   try {
-    const [list, deptList]: any = await Promise.all([catalogApi.manageList(), deptApi.list()])
+    const [list, deptList, tplList]: any = await Promise.all([
+      catalogApi.manageList(),
+      deptApi.list(),
+      approvalApi.templates('SERVICE_REQUEST'),
+    ])
     allItems.value = list || []
     depts.value = (deptList || []).filter((d: any) => d.enabled === 1)
+    approvalTemplates.value = tplList || []
   } finally {
     manageLoading.value = false
   }
@@ -328,6 +347,7 @@ const editForm = reactive<{
   description: string
   defaultPriority: number
   defaultGroupId?: number
+  approvalTemplateId?: number
   enabled: boolean
   sort: number
   formSchema: any[]
@@ -341,6 +361,7 @@ function openEdit(record: any) {
     editForm.description = record.description || ''
     editForm.defaultPriority = record.defaultPriority ?? 1
     editForm.defaultGroupId = record.defaultGroupId ?? undefined
+    editForm.approvalTemplateId = record.approvalTemplateId ?? undefined
     editForm.enabled = record.enabled === 1
     editForm.sort = record.sort ?? 0
     // 选项数组转为逗号文本，便于在单行输入框中编辑
@@ -355,6 +376,7 @@ function openEdit(record: any) {
     editForm.description = ''
     editForm.defaultPriority = 1
     editForm.defaultGroupId = undefined
+    editForm.approvalTemplateId = undefined
     editForm.enabled = true
     editForm.sort = 0
     editForm.formSchema = []
@@ -395,6 +417,7 @@ async function saveEdit() {
       formSchema: schema,
       defaultPriority: editForm.defaultPriority,
       defaultGroupId: editForm.defaultGroupId || undefined,
+      approvalTemplateId: editForm.approvalTemplateId || undefined,
       enabled: editForm.enabled,
       sort: editForm.sort,
     }

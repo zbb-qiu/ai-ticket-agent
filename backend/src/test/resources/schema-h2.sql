@@ -211,6 +211,8 @@ ALTER TABLE ticket ADD COLUMN form_data CLOB;
 ALTER TABLE ticket ADD COLUMN parent_id BIGINT;
 ALTER TABLE ticket ADD COLUMN merge_into_id BIGINT;
 ALTER TABLE ticket ADD COLUMN alert_key VARCHAR(200);
+ALTER TABLE ticket ADD COLUMN approval_status TINYINT NOT NULL DEFAULT 0;
+ALTER TABLE ticket ADD COLUMN approval_instance_id BIGINT;
 ALTER TABLE kb_document ADD COLUMN review_status TINYINT NOT NULL DEFAULT 1;
 ALTER TABLE kb_document ADD COLUMN source_type VARCHAR(32) NOT NULL DEFAULT 'MANUAL';
 ALTER TABLE kb_document ADD COLUMN source_id BIGINT;
@@ -371,6 +373,7 @@ CREATE TABLE service_catalog (
     form_schema CLOB,
     default_priority TINYINT NOT NULL DEFAULT 1,
     default_group_id BIGINT,
+    approval_template_id BIGINT,
     enabled TINYINT NOT NULL DEFAULT 1,
     sort INT NOT NULL DEFAULT 0,
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

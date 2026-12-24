@@ -86,6 +86,12 @@ public class Ticket {
     /** 告警去重键 alertname|instance */
     private String alertKey;
 
+    /** 服务申请审批状态：0 无需审批/已通过 1 审批中 2 已驳回 */
+    private Integer approvalStatus;
+
+    /** 关联的审批实例 ID */
+    private Long approvalInstanceId;
+
     private LocalDateTime createTime;
 
     private LocalDateTime updateTime;

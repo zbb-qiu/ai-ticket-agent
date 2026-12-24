@@ -395,7 +395,7 @@ class V3BusinessFlowTest {
                 .andExpect(jsonPath("$.data.created").value(0))
                 .andExpect(jsonPath("$.data.commented").value(1));
 
-        // resolved 追加恢复评论
+        // resolved 追加恢复评论并自动关单
         String resolved = "{\"status\":\"resolved\",\"alerts\":[{\"labels\":{\"alertname\":\"HighCPU\",\"severity\":\"critical\",\"instance\":\"oa-app-09\"},"
                 + "\"annotations\":{\"summary\":\"CPU 已恢复\"}}]}";
         mockMvc.perform(post("/api/webhooks/alerts")
@@ -403,7 +403,44 @@ class V3BusinessFlowTest {
                         .header("X-Webhook-Token", token)
                         .content(resolved))
                 .andExpect(jsonPath("$.code").value(0))
-                .andExpect(jsonPath("$.data.commented").value(1));
+                .andExpect(jsonPath("$.data.commented").value(1))
+                .andExpect(jsonPath("$.data.closed").value(1));
+
+        // 自动关单后工单状态为已关闭（4）
+        String adminToken = login("admin", "admin123");
+        mockMvc.perform(get("/api/tickets").param("keyword", "HighCPU").param("status", "4")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.total").value(1));
+
+        // 签名模式：HMAC-SHA256(secret, timestamp + "." + body)
+        String secret = "dev-webhook-secret-change-me";
+        String ts = String.valueOf(System.currentTimeMillis() / 1000);
+        String sigBody = "{\"status\":\"firing\",\"alerts\":[{\"labels\":{\"alertname\":\"DiskFull\",\"severity\":\"warning\",\"instance\":\"db-01\"},"
+                + "\"annotations\":{\"summary\":\"磁盘使用率 95%\"}}]}";
+        // 错误签名被拒
+        mockMvc.perform(post("/api/webhooks/alerts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Webhook-Signature", "sha256=bad")
+                        .header("X-Webhook-Timestamp", ts)
+                        .content(sigBody))
+                .andExpect(jsonPath("$.code").value(40300));
+        // 过期时间戳（1 小时前）被拒，防重放
+        String oldTs = String.valueOf(System.currentTimeMillis() / 1000 - 3600);
+        mockMvc.perform(post("/api/webhooks/alerts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Webhook-Signature", "sha256=" + hmacHex(secret, oldTs + "." + sigBody))
+                        .header("X-Webhook-Timestamp", oldTs)
+                        .content(sigBody))
+                .andExpect(jsonPath("$.code").value(40300));
+        // 正确签名通过并建单
+        mockMvc.perform(post("/api/webhooks/alerts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Webhook-Signature", "sha256=" + hmacHex(secret, ts + "." + sigBody))
+                        .header("X-Webhook-Timestamp", ts)
+                        .content(sigBody))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.created").value(1));
     }
 
     @Test
@@ -472,6 +509,12 @@ class V3BusinessFlowTest {
     }
 
     // ==================== 工具方法 ====================
+
+    private String hmacHex(String secret, String data) throws Exception {
+        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+        mac.init(new javax.crypto.spec.SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return java.util.HexFormat.of().formatHex(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)));
+    }
 
     private long createChange(String token, String title, Long ciId, String start, String end) throws Exception {
         StringBuilder json = new StringBuilder("{\"title\":\"" + title + "\",\"description\":\"变更冲突测试\",\"changeType\":0,\"riskLevel\":1");

@@ -40,7 +40,7 @@
 | 自动化规则引擎 | `automation_rule` / `automation_log`；触发器 `TICKET_CREATED / TICKET_SLA_WARNING / TICKET_RESOLVED / TICKET_CLOSED`；条件字段与操作符白名单（eq/ne/in/contains/gte/lte）；动作白名单 ASSIGN_GROUP / ASSIGN_USER / SET_PRIORITY / SET_CATEGORY / NOTIFY / ADD_COMMENT / AUTO_ASSIGN；`uk_auto_log(rule_id,ticket_id,trigger_event)` 唯一键幂等；单动作异常记失败日志不阻塞主流程；动作不再派发事件防递归；支持试运行（只判条件不落日志） |
 | 值班与技能路由 | `user_skill` / `oncall_schedule` / `category_skill`；智能派单按「处理组启用工程师 → 分类技能过滤 → 当日值班人优先 → 在途工单数升序 / 技能等级降序」选人；排班时间重叠校验（40905）；技能等级 1~3，覆盖式保存 |
 | 工单关联合并 | `ticket_relation`（0 关联 / 1 重复 / 2 被阻塞）+ 子任务 `parent_id` + 合并 `merge_into_id`；子任务继承父单报单人与处理组，父单展示子任务进度；合并源单置为已关闭并锁定后续流转（40001），自动写操作记录与公开评论 |
-| 告警 Webhook 接入 | `POST /api/webhooks/alerts`（`X-Webhook-Token` 校验）；`alert_key = alertname|instance` 去重：firing 且同键未关闭则追加评论，否则按 severity 建单（`source=ALERT`）；resolved 追加恢复评论；单次最多 20 条，返回 `{created, commented, skipped}` |
+| 告警 Webhook 接入 | `POST /api/webhooks/alerts`：推荐 `X-Webhook-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + rawBody)` + `X-Webhook-Timestamp`（±5 分钟防重放，常量时间比较），兼容 `X-Webhook-Token`；`alert_key = alertname|instance` 去重：firing 且同键未关闭则追加评论，否则按 severity 建单（`source=ALERT`）；resolved 追加恢复评论并自动关闭对应工单；单次最多 20 条，返回 `{created, commented, skipped, closed}` |
 | 知识审核 | `kb_document` 增加审核字段；手工上传默认已发布，工单/问题沉淀为待审核草稿；`GET /api/kb/drafts`、`POST /api/kb/documents/{id}/approve`（写向量后发布）、`/reject`；未审核通过禁止启用与重索引 |
 | CSAT 与 CSV 导出 | `GET /api/stats/csat` 返回平均分、好评率、5 档分布与按处理组/工程师分组；`GET /api/stats/export/tickets` 导出 UTF-8 BOM CSV（最多 5000 行，超出 40000） |
 
@@ -328,7 +328,7 @@ v3.0 / v3.1 新页面：
 ## 十二、已知限制与说明
 
 - **AI 依赖外部 Key**：未配置 `DEEPSEEK_API_KEY` 时 Agent 以 Mock 模式运行（分类/建议/摘要为规则模板），配置后切换真实模型；Embedding 维度需与 Qdrant collection 一致（默认 1024）。
-- **Webhook 鉴权**：使用共享 Token（`X-Webhook-Token` 对比 `app.webhook.token`），默认值为开发用占位串，部署时务必通过 `WEBHOOK_TOKEN` 环境变量覆盖；未实现签名验签与 IP 白名单。
+- **Webhook 鉴权**：推荐 HMAC-SHA256 签名模式（`WEBHOOK_SECRET`），无签名头时回退共享 Token（`WEBHOOK_TOKEN`）；默认值为开发用占位串，部署时务必覆盖；未实现 IP 白名单与失败重试队列。`WEBHOOK_AUTO_CLOSE` 默认 `true`（resolved 自动关单），设为 `false` 时仅追加恢复评论。
 - **旧数据卷升级**：v1/v2 存量库需手动执行 `deploy/migration_v3.sql`（幂等），否则缺少 v3 表与 `ticket`/`kb_document` 新列。
 - **单机演示环境**：RocketMQ 单 Master、MySQL 单实例、后端单实例；生产化需补集群、限流降级、密钥托管与 HTTPS。
 - **CSAT 聚合在应用层**：为兼容 H2 测试库，满意度分组统计在 Java 侧聚合，数据量增大后应下推 SQL。

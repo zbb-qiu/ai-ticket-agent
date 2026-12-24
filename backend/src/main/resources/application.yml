@@ -73,8 +73,14 @@ app:
     # AI 调用日志中记录的模型名（与 agent/.env 的 DEEPSEEK_MODEL 保持一致）
     model: ${AI_MODEL:deepseek-v4.1-flash-1017}
   webhook:
-    # 告警 Webhook 校验头 X-Webhook-Token 的期望值，生产环境必须通过环境变量覆盖
+    # 兼容模式：X-Webhook-Token 的期望值（无签名头时回退校验），生产环境必须通过环境变量覆盖
     token: ${WEBHOOK_TOKEN:dev-webhook-token-change-me}
+    # 签名模式：HMAC-SHA256 密钥（X-Webhook-Signature = sha256=HMAC(secret, timestamp + "." + body)）
+    secret: ${WEBHOOK_SECRET:dev-webhook-secret-change-me}
+    # 签名时间戳允许偏差（秒），超出视为重放
+    signature-tolerance-seconds: ${WEBHOOK_SIGNATURE_TOLERANCE:300}
+    # 告警 resolved 时是否自动关闭对应工单
+    auto-close: ${WEBHOOK_AUTO_CLOSE:true}
     # 告警自动建单使用的系统账号 ID（默认 1 管理员）
     system-user-id: ${WEBHOOK_SYSTEM_USER_ID:1}
 

@@ -25,9 +25,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 告警 Webhook 处理（v3.1-J）：兼容 Alertmanager 简化结构。
+ * 告警 Webhook 处理（v3.1-J + v3.2）：兼容 Alertmanager 简化结构。
  * alert_key = alertname|instance：firing 时未关闭工单已存在则追加评论不重复建单；
- * resolved 时追加恢复评论（不自动关闭，由人工确认）。
+ * resolved 时追加恢复评论，并按 app.webhook.auto-close 自动关闭对应工单（默认开启）。
  */
 @Slf4j
 @Service
@@ -45,11 +45,15 @@ public class WebhookService {
     @Value("${app.webhook.system-user-id:1}")
     private Long systemUserId;
 
+    @Value("${app.webhook.auto-close:true}")
+    private boolean autoClose;
+
     @SuppressWarnings("unchecked")
     public Map<String, Object> handleAlerts(Map<String, Object> body) {
         int created = 0;
         int commented = 0;
         int skipped = 0;
+        int closed = 0;
         String status = body == null || body.get("status") == null ? "firing" : String.valueOf(body.get("status")).trim().toLowerCase();
         Object rawAlerts = body == null ? null : body.get("alerts");
         if (!(rawAlerts instanceof List<?> alerts) || alerts.isEmpty()) {
@@ -79,6 +83,9 @@ public class WebhookService {
                     skipped++;
                 } else {
                     appendComment(open.getId(), system.getId(), "告警已恢复：" + summary);
+                    if (autoClose && ticketService.autoCloseByAlert(open.getId(), "告警已恢复，系统自动关闭工单", system)) {
+                        closed++;
+                    }
                     commented++;
                 }
                 continue;
@@ -113,7 +120,9 @@ public class WebhookService {
         result.put("created", created);
         result.put("commented", commented);
         result.put("skipped", skipped);
-        log.info("告警 Webhook 处理完成: status={}, created={}, commented={}, skipped={}", status, created, commented, skipped);
+        result.put("closed", closed);
+        log.info("告警 Webhook 处理完成: status={}, created={}, commented={}, skipped={}, closed={}",
+                status, created, commented, skipped, closed);
         return result;
     }
 

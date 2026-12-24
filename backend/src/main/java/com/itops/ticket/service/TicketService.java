@@ -740,6 +740,42 @@ public class TicketService {
         return detailInternal(id);
     }
 
+    /**
+     * 告警恢复自动关单：监控告警对应的工单不经过人工验收直接关闭（0/1/2/3 → 4）。
+     * 与人工 close 分开：人工 close 只允许待处理或已解决，自动关单允许任意未关闭状态，但同样写操作记录/通知/审计/自动化事件。
+     */
+    @Transactional
+    public boolean autoCloseByAlert(Long id, String reason, LoginUser operator) {
+        Ticket ticket = requireTicket(id);
+        if (ticket.getMergeIntoId() != null) {
+            return false;
+        }
+        int current = ticket.getStatus();
+        if (current == TicketStatus.CLOSED.getCode()) {
+            return false;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        int rows = ticketMapper.update(null, new LambdaUpdateWrapper<Ticket>()
+                .eq(Ticket::getId, id)
+                .in(Ticket::getStatus, TicketStatus.PENDING.getCode(), TicketStatus.PROCESSING.getCode(),
+                        TicketStatus.WAITING_ACCEPT.getCode(), TicketStatus.RESOLVED.getCode())
+                .set(Ticket::getStatus, TicketStatus.CLOSED.getCode())
+                .set(Ticket::getUpdateTime, now));
+        if (rows == 0) {
+            return false;
+        }
+        addLog(id, operator.getId(), TicketOperation.CLOSE, reason);
+        if (ticket.getHandlerId() != null && !ticket.getHandlerId().equals(operator.getId())) {
+            notify(ticket.getHandlerId(), "CLOSE", "告警已恢复，工单自动关闭",
+                    "工单 #" + id + "「" + ticket.getTitle() + "」" + reason, id);
+        }
+        evictTicket(id);
+        statsService.evict();
+        auditService.record("TICKET_AUTO_CLOSE", "TICKET", String.valueOf(id), reason);
+        fireAutomation(AutomationService.EVENT_CLOSED, id);
+        return true;
+    }
+
     /** 重开（3/4→1 处理中，7 天内可申请，重开次数 +1）：报单人或管理员 */
     @Transactional
     public TicketDetailVO reopen(Long id, String remark, LoginUser operator) {

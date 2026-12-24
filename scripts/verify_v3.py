@@ -5,6 +5,9 @@
      → 自动化规则 → 值班技能与智能派单 → 关联/子任务/合并 → 告警 Webhook
      → 知识审核 → CSAT/CSV 导出 → 前端入口。
 """
+import hashlib
+import hmac
+import json
 import time
 
 import httpx
@@ -268,6 +271,29 @@ resolved_body = {"status": "resolved", "alerts": [{"labels": {"alertname": "High
                                                  "annotations": {"summary": "CPU 已恢复"}}]}
 r = c.post("/api/webhooks/alerts", headers={"X-Webhook-Token": WEBHOOK_TOKEN}, json=resolved_body)
 check("resolved 追加恢复评论", r.json().get("data", {}).get("commented") == 1, r.text[:200])
+check("resolved 自动关闭告警工单", r.json().get("data", {}).get("closed") == 1, r.text[:200])
+r = c.get("/api/tickets", headers=H(admin_t), params={"keyword": "HighCPUVerify", "status": 4})
+check("告警工单状态已变为已关闭（4）", (r.json().get("data") or {}).get("total", 0) >= 1, r.text[:200])
+
+# 签名模式：HMAC-SHA256(secret, timestamp + "." + rawBody)
+WEBHOOK_SECRET = "dev-webhook-secret-change-me"
+sig_payload = {"status": "firing", "alerts": [{
+    "labels": {"alertname": "DiskFullVerify", "severity": "warning", "instance": f"db-{stamp}"},
+    "annotations": {"summary": "磁盘使用率 95%"}}]}
+raw = json.dumps(sig_payload, ensure_ascii=False, separators=(",", ":"))
+ts = str(int(time.time()))
+sig = "sha256=" + hmac.new(WEBHOOK_SECRET.encode(), f"{ts}.{raw}".encode(), hashlib.sha256).hexdigest()
+r = c.post("/api/webhooks/alerts", headers={"X-Webhook-Signature": "sha256=deadbeef", "X-Webhook-Timestamp": ts,
+                                           "Content-Type": "application/json"}, content=raw)
+check("错误签名被拒（40300）", r.json().get("code") == 40300, r.text[:150])
+old_ts = str(int(time.time()) - 3600)
+old_sig = "sha256=" + hmac.new(WEBHOOK_SECRET.encode(), f"{old_ts}.{raw}".encode(), hashlib.sha256).hexdigest()
+r = c.post("/api/webhooks/alerts", headers={"X-Webhook-Signature": old_sig, "X-Webhook-Timestamp": old_ts,
+                                           "Content-Type": "application/json"}, content=raw)
+check("过期时间戳被拒（防重放）", r.json().get("code") == 40300, r.text[:150])
+r = c.post("/api/webhooks/alerts", headers={"X-Webhook-Signature": sig, "X-Webhook-Timestamp": ts,
+                                           "Content-Type": "application/json"}, content=raw)
+check("正确 HMAC 签名通过并建单", r.json().get("code") == 0 and r.json()["data"]["created"] == 1, r.text[:200])
 
 print("== 10. 知识沉淀审核 ==")
 r = c.post(f"/api/tickets/{t_main}/to-kb", headers=H(admin_t))

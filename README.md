@@ -42,6 +42,7 @@
 | 工单关联合并 | `ticket_relation`（0 关联 / 1 重复 / 2 被阻塞）+ 子任务 `parent_id` + 合并 `merge_into_id`；子任务继承父单报单人与处理组，父单展示子任务进度；合并源单置为已关闭并锁定后续流转（40001），自动写操作记录与公开评论 |
 | 告警 Webhook 接入 | `POST /api/webhooks/alerts`：推荐 `X-Webhook-Signature: sha256=HMAC_SHA256(secret, timestamp + "." + rawBody)` + `X-Webhook-Timestamp`（±5 分钟防重放，常量时间比较），兼容 `X-Webhook-Token`；`alert_key = alertname|instance` 去重：firing 且同键未关闭则追加评论，否则按 severity 建单（`source=ALERT`）；resolved 追加恢复评论并自动关闭对应工单；单次最多 20 条，返回 `{created, commented, skipped, closed}` |
 | 知识审核 | `kb_document` 增加审核字段；手工上传默认已发布，工单/问题沉淀为待审核草稿；`GET /api/kb/drafts`、`POST /api/kb/documents/{id}/approve`（写向量后发布）、`/reject`；未审核通过禁止启用与重索引 |
+| 接口限流 | `@RateLimit` 注解 + AOP 切面：Redis ZSET 滑动窗口（Lua 脚本原子执行，按 IP / 用户 / 全局维度），登录 30 次/分、注册 10 次/时、建单 30 次/分、AI 对话 20 次/分、Webhook 120 次/分；超限返回 42900；Redis 异常或关闭时降级本地固定窗口限流 |
 | CSAT 与 CSV 导出 | `GET /api/stats/csat` 返回平均分、好评率、5 档分布与按处理组/工程师分组；`GET /api/stats/export/tickets` 导出 UTF-8 BOM CSV（最多 5000 行，超出 40000） |
 
 ---

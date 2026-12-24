@@ -1,5 +1,6 @@
 package com.itops.ticket.controller;
 
+import com.itops.ticket.ratelimit.RateLimit;
 import com.itops.ticket.common.Result;
 import com.itops.ticket.dto.ChatAskRequest;
 import com.itops.ticket.dto.ChatMessageVO;
@@ -65,6 +66,7 @@ public class ChatController {
 
     /** 发送消息：同步阶段落库用户消息并校验归属，随后以 SSE 流式返回 AI 回答并在结束后落库 */
     @PostMapping(value = "/sessions/{id}/messages", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @RateLimit(key = "chat:ask", limit = 20, windowSeconds = 60, dimension = RateLimit.Dimension.USER)
     public ResponseEntity<StreamingResponseBody> ask(@PathVariable Long id, @Valid @RequestBody ChatAskRequest request) {
         ChatService.PreparedChat prepared = chatService.prepare(id, request.getQuestion(), SecurityUtils.getLoginUser());
         StreamingResponseBody stream = out -> chatService.streamAnswer(prepared, out);

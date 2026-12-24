@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.itops.ticket.automation.AutomationService;
 import com.itops.ticket.entity.ApprovalTask;
 import com.itops.ticket.mapper.ApprovalTaskMapper;
+import com.itops.ticket.ratelimit.RateLimitService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -49,6 +50,9 @@ class V3BusinessFlowTest {
 
     @Autowired
     private ApprovalTaskMapper approvalTaskMapper;
+
+    @Autowired
+    private RateLimitService rateLimitService;
 
     @Test
     void serviceCatalogAndAutomationRules() throws Exception {
@@ -514,6 +518,17 @@ class V3BusinessFlowTest {
                         .param("end", "2027-01-11 23:59:59"))
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.length()").value(3));
+    }
+
+    @Test
+    void rateLimitSlidingWindowFallback() {
+        // 测试环境 cache.enabled=false，走本地固定窗口降级实现
+        String key = "ut:rate:" + System.nanoTime();
+        assertThat(rateLimitService.tryAcquire(key, 2, 60)).isTrue();
+        assertThat(rateLimitService.tryAcquire(key, 2, 60)).isTrue();
+        assertThat(rateLimitService.tryAcquire(key, 2, 60)).isFalse();
+        // 不同 key 互不影响
+        assertThat(rateLimitService.tryAcquire(key + ":other", 1, 60)).isTrue();
     }
 
     @Test

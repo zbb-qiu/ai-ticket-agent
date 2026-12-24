@@ -58,6 +58,16 @@ check("supervisor 有 problem/change/approval/cmdb/automation/oncall 权限",
 check("employee 有 catalog:view 与 approval:view",
       {"catalog:view", "approval:view"} <= set(emp_u["perms"]))
 
+print("== 1.1 接口限流（Redis 滑动窗口） ==")
+# 用独立的 X-Forwarded-For 作为限流主体，避免影响本机 IP 后续登录
+rl_headers = {"X-Forwarded-For": f"10.{stamp % 250}.{(stamp // 250) % 200}.9"}
+login_codes = []
+for _ in range(31):
+    resp = c.post("/api/auth/login", headers=rl_headers, json={"username": "nobody_rl", "password": "bad-pass"})
+    login_codes.append(resp.json().get("code"))
+check("同一 IP 1 分钟内第 31 次登录被限流（42900）",
+      login_codes[:30].count(40101) == 30 and login_codes[30] == 42900, login_codes[-3:])
+
 print("== 2. 问题管理 ==")
 r = c.post("/api/problems", headers=H(sup_t), json={
     "title": f"VPN 网关偶发超时-{stamp}", "description": "高峰期 VPN 连接超时，影响远程办公", "priority": 2, "category": "网络/VPN"})

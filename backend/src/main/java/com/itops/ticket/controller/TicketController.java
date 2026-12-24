@@ -16,6 +16,7 @@ import com.itops.ticket.dto.TicketUpdateRequest;
 import com.itops.ticket.dto.TicketVO;
 import com.itops.ticket.dto.TransferRequest;
 import com.itops.ticket.entity.KbDocument;
+import com.itops.ticket.ratelimit.RateLimit;
 import com.itops.ticket.security.SecurityUtils;
 import com.itops.ticket.service.AttachmentService;
 import com.itops.ticket.service.TicketCommentService;
@@ -66,6 +67,7 @@ public class TicketController {
 
     @PostMapping
     @PreAuthorize("hasAuthority('ticket:create')")
+    @RateLimit(key = "ticket:create", limit = 30, windowSeconds = 60, dimension = RateLimit.Dimension.USER)
     public Result<TicketDetailVO> create(@Valid @RequestBody TicketCreateRequest request) {
         return Result.ok(ticketService.create(request, SecurityUtils.getLoginUser()));
     }

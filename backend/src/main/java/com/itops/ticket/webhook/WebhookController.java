@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.itops.ticket.common.BusinessException;
 import com.itops.ticket.common.Result;
 import com.itops.ticket.common.ResultCode;
+import com.itops.ticket.ratelimit.RateLimit;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.util.StringUtils;
@@ -47,6 +48,7 @@ public class WebhookController {
     private long signatureToleranceSeconds;
 
     @PostMapping("/alerts")
+    @RateLimit(key = "webhook:alerts", limit = 120, windowSeconds = 60)
     public Result<Map<String, Object>> alerts(
             @RequestHeader(value = "X-Webhook-Token", required = false) String token,
             @RequestHeader(value = "X-Webhook-Signature", required = false) String signature,

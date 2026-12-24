@@ -22,6 +22,7 @@ public enum ResultCode {
     INVALID_CREDENTIALS(40101, "用户名或密码错误"),
 
     FORBIDDEN(40300, "无权限执行该操作"),
+    RATE_LIMITED(42900, "请求过于频繁，请稍后再试"),
 
     NOT_FOUND(40400, "资源不存在"),
     TICKET_NOT_FOUND(40401, "工单不存在"),

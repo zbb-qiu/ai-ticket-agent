@@ -5,6 +5,7 @@ import com.itops.ticket.dto.LoginRequest;
 import com.itops.ticket.dto.LoginResponse;
 import com.itops.ticket.dto.RegisterRequest;
 import com.itops.ticket.dto.UserVO;
+import com.itops.ticket.ratelimit.RateLimit;
 import com.itops.ticket.security.SecurityUtils;
 import com.itops.ticket.service.AuthService;
 import jakarta.validation.Valid;
@@ -23,11 +24,13 @@ public class AuthController {
     private final AuthService authService;
 
     @PostMapping("/register")
+    @RateLimit(key = "auth:register", limit = 10, windowSeconds = 3600)
     public Result<UserVO> register(@Valid @RequestBody RegisterRequest request) {
         return Result.ok(authService.register(request));
     }
 
     @PostMapping("/login")
+    @RateLimit(key = "auth:login", limit = 30, windowSeconds = 60)
     public Result<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
         return Result.ok(authService.login(request));
     }

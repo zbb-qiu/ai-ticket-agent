@@ -156,6 +156,7 @@ export const changeApi = {
   cancel: (id: number | string, remark?: string) => http.post(`/changes/${id}/cancel`, { remark }),
   replaceCis: (id: number | string, ciIds: number[]) => http.post(`/changes/${id}/cis`, { ciIds }),
   removeCi: (id: number | string, ciId: number) => http.delete(`/changes/${id}/cis/${ciId}`),
+  calendar: (params: { start?: string; end?: string }) => http.get('/changes/calendar', { params }),
 }
 
 // ---------- 审批中心（v3.0） ----------

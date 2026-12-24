@@ -38,6 +38,13 @@ public class ChangeController {
         return Result.ok(changeService.page(keyword, status, type, page, size, SecurityUtils.getLoginUser()));
     }
 
+    @GetMapping("/calendar")
+    @PreAuthorize("hasAuthority('change:view')")
+    public Result<java.util.List<Map<String, Object>>> calendar(@RequestParam(required = false) String start,
+                                                                @RequestParam(required = false) String end) {
+        return Result.ok(changeService.calendar(start, end, SecurityUtils.getLoginUser()));
+    }
+
     @PostMapping
     @PreAuthorize("hasAuthority('change:create')")
     public Result<ChangeRequest> create(@RequestBody ChangeDtos.CreateRequest request) {

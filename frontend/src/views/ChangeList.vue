@@ -7,6 +7,7 @@
       </div>
       <a-space>
         <a-button :loading="loading" @click="load"><ReloadOutlined /> 刷新</a-button>
+        <a-button @click="openCalendar"><CalendarOutlined /> 变更日历</a-button>
         <a-button v-if="userStore.hasPerm('change:create')" type="primary" @click="openCreate">
           <PlusOutlined /> 新建变更
         </a-button>
@@ -107,6 +108,43 @@
         </a-row>
       </a-form>
     </a-modal>
+
+    <a-modal v-model:open="calendarOpen" title="变更日历（时间窗口视图）" width="860px" :footer="null">
+      <a-space style="margin-bottom: 12px">
+        <span>时间范围</span>
+        <a-date-picker v-model:value="calendarRange.start" value-format="YYYY-MM-DD" style="width: 150px" />
+        <span>至</span>
+        <a-date-picker v-model:value="calendarRange.end" value-format="YYYY-MM-DD" style="width: 150px" />
+        <a-button type="primary" :loading="calendarLoading" @click="loadCalendar">查询</a-button>
+      </a-space>
+      <a-alert
+        type="info"
+        show-icon
+        style="margin-bottom: 12px"
+        message="同一配置项在重叠时间窗口内存在多张在途变更时，后提交审批的变更会被冲突检测拦截"
+      />
+      <a-table :columns="calendarColumns" :data-source="calendarRows" :loading="calendarLoading" row-key="id" size="small" :pagination="false">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'title'">
+            <a @click="goDetail(record.id)">{{ record.title }}</a>
+            <div class="sub">{{ record.code }}</div>
+          </template>
+          <template v-else-if="column.key === 'type'">
+            <a-tag :color="typeMeta(record.changeType).color">{{ typeMeta(record.changeType).label }}</a-tag>
+          </template>
+          <template v-else-if="column.key === 'status'">
+            <a-tag :color="statusMeta(record.status).color">{{ statusMeta(record.status).label }}</a-tag>
+          </template>
+          <template v-else-if="column.key === 'window'">
+            {{ formatTime(record.windowStart) }} ~ {{ formatTime(record.windowEnd, 'MM-DD HH:mm') }}
+          </template>
+          <template v-else-if="column.key === 'cis'">
+            <a-tag v-for="n in record.ciNames" :key="n" color="blue">{{ n }}</a-tag>
+            <span v-if="!record.ciNames?.length" class="sub">未关联</span>
+          </template>
+        </template>
+      </a-table>
+    </a-modal>
   </div>
 </template>
 
@@ -114,7 +152,8 @@
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
+import { CalendarOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
+import dayjs from 'dayjs'
 import { useUserStore } from '@/stores/user'
 import { changeApi } from '@/api'
 import { formatTime } from '@/utils/format'
@@ -171,6 +210,39 @@ const form = reactive<any>({
   windowStart: null,
   windowEnd: null,
 })
+
+const calendarOpen = ref(false)
+const calendarLoading = ref(false)
+const calendarRows = ref<any[]>([])
+const calendarRange = reactive({
+  start: dayjs().format('YYYY-MM-DD'),
+  end: dayjs().add(14, 'day').format('YYYY-MM-DD'),
+})
+const calendarColumns = [
+  { title: '变更', key: 'title', ellipsis: true },
+  { title: '类型', key: 'type', width: 100 },
+  { title: '状态', key: 'status', width: 90 },
+  { title: '变更窗口', key: 'window', width: 220 },
+  { title: '影响配置项', key: 'cis' },
+]
+
+function openCalendar() {
+  calendarOpen.value = true
+  loadCalendar()
+}
+
+async function loadCalendar() {
+  calendarLoading.value = true
+  try {
+    const data: any = await changeApi.calendar({
+      start: calendarRange.start ? `${calendarRange.start} 00:00:00` : undefined,
+      end: calendarRange.end ? `${calendarRange.end} 23:59:59` : undefined,
+    })
+    calendarRows.value = Array.isArray(data) ? data : []
+  } finally {
+    calendarLoading.value = false
+  }
+}
 
 async function load() {
   loading.value = true

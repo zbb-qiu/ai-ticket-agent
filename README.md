@@ -29,7 +29,7 @@
 |---|---|
 | 问题管理 | `problem` / `problem_ticket`：新建 → 分析中 → 已解决 → 已关闭；记录根因、规避措施、已知错误，关联多张工单，支持一键沉淀为知识库草稿（`sourceType=PROBLEM`） |
 | 轻量审批引擎 | 模板 / 节点 / 实例 / 任务 / 留痕五表；节点串行，审批人支持 `ROLE` / `USER` / `LEADER` 三种解析方式；`ApprovalCallback` SPI（`onApproved` / `onRejected` / `onWithdrawn`）供业务方接入；条件更新防并发重复审批 |
-| 变更管理 | 草稿 → 待审批 → 已批准 → 实施中 → 已完成（含已驳回 / 已取消）；普通 / 标准变更须绑定 ≥ 2 节点审批模板，审批结果通过回调自动流转状态；关联受影响 CI |
+| 变更管理 | 草稿 → 待审批 → 已批准 → 实施中 → 已完成（含已驳回 / 已取消）；普通 / 标准变更须绑定 ≥ 2 节点审批模板，审批结果通过回调自动流转状态；关联受影响 CI；提交时对同一 CI 的重叠窗口做冲突检测（`SELECT ... FOR UPDATE` 行锁串行 + 区间重叠判定，冲突返回 40906），提供变更日历 |
 | CMDB 配置项 | `ci_item` / `ci_relation` / `ci_link`；ciType 白名单（SERVER/NETWORK/APP/DB/ENDPOINT/OTHER），关系类型 0~3；建关系 BFS 成环检测（40006）；影响分析返回下游节点、未关闭工单与在途变更；被引用配置项禁止删除（40904） |
 | 服务目录 | `service_catalog` 维护动态表单（字段类型白名单 text/textarea/select/radio/number/date，≤20 字段）；前端「服务目录」卡片选择 → 动态表单提单 → 后端按 schema 校验必填/选项/数字并自动生成标题、带入默认优先级与处理组 |
 

@@ -242,6 +242,11 @@ public class ChangeService implements ApprovalCallback {
         if (change.getChangeType() != 2 && (nodeCount == null || nodeCount < 2)) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "普通/标准变更必须使用两级及以上审批模板");
         }
+        if (change.getWindowStart() == null || change.getWindowEnd() == null) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "提交审批前请先设置变更窗口");
+        }
+        // 同一配置项在重叠窗口内已有在途变更（待审批/已批准/实施中）则拒绝提交，避免变更撞车
+        checkWindowConflict(change, linkedCiIds(id));
         var instance = approvalService.start("CHANGE", id, templateId,
                 "变更审批：" + change.getCode() + " " + change.getTitle(), operator.getId());
         int rows = changeMapper.update(null, new LambdaUpdateWrapper<ChangeRequest>()
@@ -376,6 +381,125 @@ public class ChangeService implements ApprovalCallback {
     private void checkWindow(LocalDateTime start, LocalDateTime end) {
         if (start != null && end != null && !end.isAfter(start)) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "变更窗口结束时间必须晚于开始时间");
+        }
+    }
+
+    /** 变更日历：查询与 [start, end] 有交集的变更窗口（排除已取消），供前端排期与冲突预览 */
+    public List<Map<String, Object>> calendar(String startText, String endText, LoginUser operator) {
+        LocalDateTime start = parseTime(startText, "开始时间");
+        LocalDateTime end = parseTime(endText, "结束时间");
+        if (start == null) {
+            start = LocalDateTime.now();
+        }
+        if (end == null) {
+            end = start.plusDays(14);
+        }
+        if (!end.isAfter(start)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "结束时间必须晚于开始时间");
+        }
+        LambdaQueryWrapper<ChangeRequest> wrapper = new LambdaQueryWrapper<ChangeRequest>()
+                .isNotNull(ChangeRequest::getWindowStart).isNotNull(ChangeRequest::getWindowEnd)
+                // 区间重叠判定：已有开始 < 查询结束 且 已有结束 > 查询开始（半开区间，首尾相接不算重叠）
+                .lt(ChangeRequest::getWindowStart, end)
+                .gt(ChangeRequest::getWindowEnd, start)
+                .ne(ChangeRequest::getStatus, 6)
+                .orderByAsc(ChangeRequest::getWindowStart);
+        if (!canSeeAll(operator)) {
+            wrapper.and(w -> w.eq(ChangeRequest::getApplicantId, operator.getId())
+                    .or().eq(ChangeRequest::getImplementerId, operator.getId()));
+        }
+        List<ChangeRequest> list = changeMapper.selectList(wrapper);
+        if (list.isEmpty()) {
+            return List.of();
+        }
+        List<Long> ids = list.stream().map(ChangeRequest::getId).toList();
+        List<CiLink> links = ciLinkMapper.selectList(new LambdaQueryWrapper<CiLink>()
+                .eq(CiLink::getBizType, "CHANGE").in(CiLink::getBizId, ids));
+        Map<Long, List<Long>> ciIdMap = new LinkedHashMap<>();
+        for (CiLink link : links) {
+            ciIdMap.computeIfAbsent(link.getBizId(), k -> new ArrayList<>()).add(link.getCiId());
+        }
+        Map<Long, String> ciNames = ciNameMap(links.stream().map(CiLink::getCiId).distinct().toList());
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (ChangeRequest change : list) {
+            Map<String, Object> vo = new LinkedHashMap<>();
+            vo.put("id", change.getId());
+            vo.put("code", change.getCode());
+            vo.put("title", change.getTitle());
+            vo.put("changeType", change.getChangeType());
+            vo.put("riskLevel", change.getRiskLevel());
+            vo.put("status", change.getStatus());
+            vo.put("windowStart", change.getWindowStart());
+            vo.put("windowEnd", change.getWindowEnd());
+            vo.put("applicantId", change.getApplicantId());
+            List<String> names = ciIdMap.getOrDefault(change.getId(), List.of()).stream()
+                    .map(cid -> ciNames.getOrDefault(cid, "CI-" + cid)).toList();
+            vo.put("ciNames", names);
+            result.add(vo);
+        }
+        return result;
+    }
+
+    private List<Long> linkedCiIds(Long changeId) {
+        return ciLinkMapper.selectList(new LambdaQueryWrapper<CiLink>()
+                        .eq(CiLink::getBizType, "CHANGE").eq(CiLink::getBizId, changeId))
+                .stream().map(CiLink::getCiId).distinct().toList();
+    }
+
+    private Map<Long, String> ciNameMap(List<Long> ciIds) {
+        Map<Long, String> map = new LinkedHashMap<>();
+        if (ciIds == null || ciIds.isEmpty()) {
+            return map;
+        }
+        for (CiItem item : ciItemMapper.selectBatchIds(ciIds)) {
+            map.put(item.getId(), item.getName());
+        }
+        return map;
+    }
+
+    /**
+     * 冲突检测：先按 CI id 升序对本次变更关联的配置项加行锁（SELECT ... FOR UPDATE），
+     * 把并发提交同一配置项的请求串行化，避免两个请求同时通过检测（TOCTOU）；
+     * 再查时间窗口重叠的在途变更，求关联 CI 交集，非空即冲突。
+     */
+    private void checkWindowConflict(ChangeRequest change, List<Long> ciIds) {
+        if (ciIds.isEmpty()) {
+            return;
+        }
+        List<Long> sortedCiIds = ciIds.stream().sorted().toList();
+        ciItemMapper.selectList(new LambdaQueryWrapper<CiItem>()
+                .in(CiItem::getId, sortedCiIds).orderByAsc(CiItem::getId).last("FOR UPDATE"));
+        List<ChangeRequest> overlapping = changeMapper.selectList(new LambdaQueryWrapper<ChangeRequest>()
+                .ne(ChangeRequest::getId, change.getId())
+                .in(ChangeRequest::getStatus, 1, 2, 3)
+                .isNotNull(ChangeRequest::getWindowStart).isNotNull(ChangeRequest::getWindowEnd)
+                .lt(ChangeRequest::getWindowStart, change.getWindowEnd())
+                .gt(ChangeRequest::getWindowEnd, change.getWindowStart()));
+        if (overlapping.isEmpty()) {
+            return;
+        }
+        List<Long> otherIds = overlapping.stream().map(ChangeRequest::getId).toList();
+        List<CiLink> links = ciLinkMapper.selectList(new LambdaQueryWrapper<CiLink>()
+                .eq(CiLink::getBizType, "CHANGE").in(CiLink::getBizId, otherIds));
+        Map<Long, List<Long>> otherCis = new LinkedHashMap<>();
+        for (CiLink link : links) {
+            otherCis.computeIfAbsent(link.getBizId(), k -> new ArrayList<>()).add(link.getCiId());
+        }
+        Map<Long, String> ciNames = ciNameMap(sortedCiIds);
+        List<String> conflicts = new ArrayList<>();
+        for (ChangeRequest other : overlapping) {
+            List<Long> shared = otherCis.getOrDefault(other.getId(), List.of()).stream()
+                    .filter(sortedCiIds::contains).distinct().sorted().toList();
+            if (shared.isEmpty()) {
+                continue;
+            }
+            String sharedNames = shared.stream()
+                    .map(cid -> ciNames.getOrDefault(cid, "CI-" + cid)).reduce((a, b) -> a + "、" + b).orElse("");
+            conflicts.add(other.getCode() + "（配置项：" + sharedNames + "）");
+        }
+        if (!conflicts.isEmpty()) {
+            throw new BusinessException(ResultCode.CHANGE_WINDOW_CONFLICT,
+                    "变更窗口与在途变更冲突：" + String.join("；", conflicts));
         }
     }
 

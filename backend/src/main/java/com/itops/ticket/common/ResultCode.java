@@ -32,6 +32,7 @@ public enum ResultCode {
     GRAB_BUSY(40903, "抢单火爆，请稍后重试"),
     CI_IN_USE(40904, "配置项存在关系或单据关联，不可删除"),
     ONCALL_OVERLAP(40905, "排班时间区间重叠"),
+    CHANGE_WINDOW_CONFLICT(40906, "变更窗口冲突"),
 
     INTERNAL_ERROR(50000, "系统内部错误"),
     GRAB_FAILED(50001, "抢单失败，请稍后重试"),

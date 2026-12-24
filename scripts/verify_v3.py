@@ -104,6 +104,31 @@ check("开始实施（2→3）", r.json().get("code") == 0 and r.json()["data"][
 r = c.post(f"/api/changes/{change_id}/complete", headers=H(admin_t), json={"resultRemark": "升级成功，监控正常"})
 check("完成变更（3→4）", r.json().get("code") == 0 and r.json()["data"]["status"] == 4, r.text[:150])
 
+# 变更窗口冲突检测 + 变更日历
+r = c.post("/api/cmdb", headers=H(admin_t), json={"name": f"冲突检测库-{stamp}", "ciType": "DB", "env": 0, "status": 0})
+conflict_ci = (r.json().get("data") or {}).get("id")
+r = c.post("/api/changes", headers=H(admin_t), json={
+    "title": f"窗口占用变更-{stamp}", "description": "用于冲突检测", "changeType": 0, "riskLevel": 1,
+    "windowStart": "2027-01-10 22:00:00", "windowEnd": "2027-01-10 23:00:00", "ciIds": [conflict_ci]})
+change_a = (r.json().get("data") or {}).get("id")
+r = c.post(f"/api/changes/{change_a}/submit", headers=H(admin_t), json={"templateId": template_id})
+check("配置项无冲突时提交变更成功（占用窗口）", r.json().get("code") == 0 and r.json()["data"]["status"] == 1, r.text[:200])
+r = c.post("/api/changes", headers=H(admin_t), json={
+    "title": f"重叠窗口变更-{stamp}", "description": "应与上一变更冲突", "changeType": 0, "riskLevel": 1,
+    "windowStart": "2027-01-10 22:30:00", "windowEnd": "2027-01-10 23:30:00", "ciIds": [conflict_ci]})
+change_b = (r.json().get("data") or {}).get("id")
+r = c.post(f"/api/changes/{change_b}/submit", headers=H(admin_t), json={"templateId": template_id})
+check("同一配置项重叠窗口提交被拒（40906）", r.json().get("code") == 40906, r.text[:200])
+r = c.post("/api/changes", headers=H(admin_t), json={
+    "title": f"相邻窗口变更-{stamp}", "description": "首尾相接不算重叠", "changeType": 0, "riskLevel": 1,
+    "windowStart": "2027-01-10 23:00:00", "windowEnd": "2027-01-11 00:00:00", "ciIds": [conflict_ci]})
+change_c = (r.json().get("data") or {}).get("id")
+r = c.post(f"/api/changes/{change_c}/submit", headers=H(admin_t), json={"templateId": template_id})
+check("相邻窗口（首尾相接）允许提交", r.json().get("code") == 0, r.text[:150])
+r = c.get("/api/changes/calendar", headers=H(admin_t), params={"start": "2027-01-10 00:00:00", "end": "2027-01-11 23:59:59"})
+cal = r.json().get("data") or []
+check("变更日历返回时间范围内变更与影响配置项", r.json().get("code") == 0 and len(cal) >= 2 and any(x.get("ciNames") for x in cal), r.text[:200])
+
 print("== 4. CMDB 关系成环与影响分析 ==")
 r = c.post("/api/cmdb", headers=H(admin_t), json={"name": f"核心交换机-{stamp}", "ciType": "NETWORK", "env": 0, "status": 0})
 ci_a = (r.json().get("data") or {}).get("id")

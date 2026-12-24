@@ -406,7 +406,91 @@ class V3BusinessFlowTest {
                 .andExpect(jsonPath("$.data.commented").value(1));
     }
 
+    @Test
+    void changeWindowConflictDetection() throws Exception {
+        String adminToken = login("admin", "admin123");
+
+        // 1. 准备：一个配置项 + 两级审批模板
+        MvcResult ciRes = mockMvc.perform(post("/api/cmdb")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"变更冲突测试库\",\"ciType\":\"DB\",\"env\":0,\"status\":0}"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        long ciId = read(ciRes).path("data").path("id").asLong();
+        MvcResult tplRes = mockMvc.perform(post("/api/approval/templates")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"变更冲突测试模板\",\"bizType\":\"CHANGE\",\"enabled\":true,"
+                                + "\"nodes\":[{\"nodeName\":\"负责人\",\"approverType\":\"USER\",\"approverValue\":\"1\"},"
+                                + "{\"nodeName\":\"管理员\",\"approverType\":\"USER\",\"approverValue\":\"1\"}]}"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        long templateId = read(tplRes).path("data").path("template").path("id").asLong();
+
+        // 2. 变更 A 提交审批成功（待审批状态占用窗口）
+        long changeA = createChange(adminToken, "变更A-升级数据库", ciId, "2027-01-10 22:00:00", "2027-01-10 23:00:00");
+        mockMvc.perform(post("/api/changes/" + changeA + "/submit")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"templateId\":" + templateId + "}"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.status").value(1));
+
+        // 3. 变更 B 同配置项、窗口重叠 -> 40906
+        long changeB = createChange(adminToken, "变更B-重叠窗口", ciId, "2027-01-10 22:30:00", "2027-01-10 23:30:00");
+        mockMvc.perform(post("/api/changes/" + changeB + "/submit")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"templateId\":" + templateId + "}"))
+                .andExpect(jsonPath("$.code").value(40906));
+
+        // 4. 变更 C 同配置项、窗口首尾相接（半开区间不算重叠）-> 允许提交
+        long changeC = createChange(adminToken, "变更C-相邻窗口", ciId, "2027-01-10 23:00:00", "2027-01-11 00:00:00");
+        mockMvc.perform(post("/api/changes/" + changeC + "/submit")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"templateId\":" + templateId + "}"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.status").value(1));
+
+        // 5. 未设置变更窗口 -> 40000
+        long changeD = createChange(adminToken, "变更D-未设窗口", ciId, null, null);
+        mockMvc.perform(post("/api/changes/" + changeD + "/submit")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"templateId\":" + templateId + "}"))
+                .andExpect(jsonPath("$.code").value(40000));
+
+        // 6. 变更日历返回范围内变更（A、B、C）
+        mockMvc.perform(get("/api/changes/calendar")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .param("start", "2027-01-10 00:00:00")
+                        .param("end", "2027-01-11 23:59:59"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.length()").value(3));
+    }
+
     // ==================== 工具方法 ====================
+
+    private long createChange(String token, String title, Long ciId, String start, String end) throws Exception {
+        StringBuilder json = new StringBuilder("{\"title\":\"" + title + "\",\"description\":\"变更冲突测试\",\"changeType\":0,\"riskLevel\":1");
+        if (start != null) {
+            json.append(",\"windowStart\":\"").append(start).append("\",\"windowEnd\":\"").append(end).append("\"");
+        }
+        if (ciId != null) {
+            json.append(",\"ciIds\":[").append(ciId).append("]");
+        }
+        json.append("}");
+        MvcResult result = mockMvc.perform(post("/api/changes")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        return read(result).path("data").path("id").asLong();
+    }
 
     private long createTicket(String token, String title, int priority) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/tickets")

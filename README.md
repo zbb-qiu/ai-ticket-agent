@@ -242,7 +242,7 @@ Redis 分布式锁（Redisson）预占 → 写 `grab:pending` → RocketMQ 异�
 
 | 项 | 命令 | 结果 |
 |---|---|---|
-| 后端单测（权限矩阵 / 全流程 / 生命周期与 SLA / **v3 业务流 5 例**） | `cd backend && mvn test` | 4 个测试类全部通过（`Stage1FlowTest` / `PermissionMatrixTest` / `TicketLifecycleTest` / `V3BusinessFlowTest`） |
+| 后端单测（权限矩阵 / 全流程 / 生命周期与 SLA / **V3BusinessFlowTest 11 例**） | `cd backend && mvn test` | 4 个测试类全部通过（`Stage1FlowTest` / `PermissionMatrixTest` / `TicketLifecycleTest` / `V3BusinessFlowTest`） |
 | Agent 离线单测（切分 / 分词 / BM25） | `cd agent && pytest -q tests` | 5 passed |
 | 前端生产构建 | `cd frontend && npm run build` | 通过 |
 | v2 全链路验收（57 项） | `python scripts/verify_v2.py` | 57 PASS / 0 FAIL |
@@ -326,6 +326,7 @@ v3.0 / v3.1 新页面：
 - [`docs/开发偏差与决策记录.md`](docs/开发偏差与决策记录.md)：开发过程中的偏差、取舍与已知限制（含 v3 决策节）
 - [`docs/design/04_简历话术与面试准备.md`](docs/design/04_简历话术与面试准备.md)：v3 简历描述、自我介绍与高频追问
 - [`docs/项目报告.md`](docs/项目报告.md)：**项目报告**——v3.2 增强总览、逐项实现方案、改动清单、验证数据与面试价值
+- [`docs/面试准备手册.md`](docs/面试准备手册.md)：**面试准备**——项目导读路线、简历写法（可复制）、够不够找实习评估、17 组面试官问答、7 天冲刺计划与面试检查清单
 
 ---
 

@@ -100,4 +100,11 @@ public class ApprovalController {
     public Result<ApprovalInstance> withdraw(@PathVariable Long id) {
         return Result.ok(approvalService.withdraw(id, SecurityUtils.getLoginUser()));
     }
+
+    /** 手动补偿触发审批超时扫描（与定时任务同一逻辑，便于运维与验收） */
+    @PostMapping("/approvals/scan-timeout")
+    @PreAuthorize("hasAuthority('approval:manage')")
+    public Result<Map<String, Object>> scanTimeout() {
+        return Result.ok(approvalService.scanTimeoutTasks());
+    }
 }

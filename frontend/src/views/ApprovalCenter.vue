@@ -58,7 +58,7 @@
           <a-table :columns="tplColumns" :data-source="templates" :loading="loading" row-key="id" :pagination="false">
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'nodes'">
-                <a-tag v-for="n in record.nodes" :key="n.nodeNo">{{ n.nodeNo }}. {{ n.nodeName }}（{{ approverLabel(n) }}）</a-tag>
+                <a-tag v-for="n in record.nodes" :key="n.nodeNo">{{ n.nodeNo }}. {{ n.nodeName }}（{{ approverLabel(n) }}{{ timeoutLabel(n) }}）</a-tag>
               </template>
               <template v-else-if="column.key === 'enabled'">
                 <a-switch :checked="record.template.enabled === 1" @change="(v: any) => onToggleTemplate(record.template, v)" />
@@ -135,6 +135,11 @@
             </a-select>
             <a-input v-else-if="n.approverType === 'USER'" v-model:value="n.approverValue" placeholder="用户 ID" style="width: 150px" />
             <span v-else class="sub">自动解析申请人所在组组长（未配置则回退主管）</span>
+            <a-input-number v-model:value="n.timeoutMinutes" :min="1" :max="10080" placeholder="时限(分)" style="width: 110px" />
+            <a-select v-if="n.timeoutMinutes" v-model:value="n.timeoutAction" style="width: 130px">
+              <a-select-option value="REMIND">超时催办</a-select-option>
+              <a-select-option value="AUTO_APPROVE">超时自动通过</a-select-option>
+            </a-select>
             <a-button type="link" danger size="small" @click="tplForm.nodes.splice(idx, 1)">删除</a-button>
           </div>
           <a-button type="dashed" size="small" @click="addNode"><PlusOutlined /> 添加节点</a-button>
@@ -159,7 +164,11 @@ const INST_STATUS = [
   { value: 3, label: '已撤回', color: 'default' },
 ]
 const instStatusMeta = (code: number) => INST_STATUS.find((x) => x.value === code) || { value: code, label: '未知', color: 'default' }
-const actionLabel = (a: string) => ({ SUBMIT: '提交', APPROVE: '同意', REJECT: '驳回', WITHDRAW: '撤回' } as any)[a] || a
+const actionLabel = (a: string) => ({ SUBMIT: '提交', APPROVE: '同意', REJECT: '驳回', WITHDRAW: '撤回', REMIND: '超时催办', AUTO_APPROVE: '超时自动通过' } as any)[a] || a
+const timeoutLabel = (n: any) => {
+  if (!n.timeoutMinutes) return ''
+  return `，${n.timeoutMinutes} 分钟${n.timeoutAction === 'AUTO_APPROVE' ? '后自动通过' : '后催办'}`
+}
 const approverLabel = (n: any) => {
   if (n.approverType === 'LEADER') return '申请人组长'
   if (n.approverType === 'ROLE') return `角色:${n.approverValue}`
@@ -306,7 +315,7 @@ const tplOpen = ref(false)
 const tplForm = reactive<any>({ id: undefined, name: '', bizType: 'CHANGE', description: '', nodes: [] })
 
 function addNode() {
-  tplForm.nodes.push({ nodeName: '', approverType: 'LEADER', approverValue: '' })
+  tplForm.nodes.push({ nodeName: '', approverType: 'LEADER', approverValue: '', timeoutMinutes: null, timeoutAction: 'REMIND' })
 }
 
 function openTemplate(record?: any) {
@@ -320,6 +329,8 @@ function openTemplate(record?: any) {
         nodeName: n.nodeName,
         approverType: n.approverType,
         approverValue: n.approverValue || '',
+        timeoutMinutes: n.timeoutMinutes || null,
+        timeoutAction: n.timeoutAction || 'REMIND',
       })),
     })
   } else {
@@ -328,7 +339,7 @@ function openTemplate(record?: any) {
       name: '',
       bizType: 'CHANGE',
       description: '',
-      nodes: [{ nodeName: '直属主管审批', approverType: 'LEADER', approverValue: '' }],
+      nodes: [{ nodeName: '直属主管审批', approverType: 'LEADER', approverValue: '', timeoutMinutes: null, timeoutAction: 'REMIND' }],
     })
   }
   tplOpen.value = true
@@ -379,6 +390,7 @@ onMounted(() => loadTab(activeTab.value))
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   margin-bottom: 8px;
 }
 </style>

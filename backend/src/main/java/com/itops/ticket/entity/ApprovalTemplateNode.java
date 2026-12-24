@@ -27,5 +27,11 @@ public class ApprovalTemplateNode {
     /** 角色 code / 用户 id / 空表示申请人所在处理组组长 */
     private String approverValue;
 
+    /** 节点审批时限（分钟），null 表示不限时 */
+    private Integer timeoutMinutes;
+
+    /** 超时动作：REMIND 催办 / AUTO_APPROVE 自动通过 */
+    private String timeoutAction;
+
     private LocalDateTime createTime;
 }

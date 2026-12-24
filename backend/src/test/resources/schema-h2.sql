@@ -261,6 +261,8 @@ CREATE TABLE approval_template_node (
     node_name VARCHAR(64) NOT NULL,
     approver_type VARCHAR(16) NOT NULL,
     approver_value VARCHAR(64),
+    timeout_minutes INT,
+    timeout_action VARCHAR(16) NOT NULL DEFAULT 'REMIND',
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uk_atn UNIQUE (template_id, node_no)
 );
@@ -287,6 +289,8 @@ CREATE TABLE approval_task (
     status TINYINT NOT NULL DEFAULT 0,
     comment VARCHAR(500),
     handled_time DATETIME,
+    deadline DATETIME,
+    reminded TINYINT NOT NULL DEFAULT 0,
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

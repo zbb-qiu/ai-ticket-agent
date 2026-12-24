@@ -30,5 +30,11 @@ public class ApprovalTask {
 
     private LocalDateTime handledTime;
 
+    /** 审批截止时间（按节点 timeoutMinutes 计算，null 表示不限时） */
+    private LocalDateTime deadline;
+
+    /** 是否已催办：0 未催办 1 已催办（条件更新保证只催办一次） */
+    private Integer reminded;
+
     private LocalDateTime createTime;
 }

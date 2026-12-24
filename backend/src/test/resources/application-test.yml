@@ -16,3 +16,6 @@ app:
   rocketmq:
     # 冒烟测试不启动 RocketMQ 生产者/消费者
     enabled: false
+  approval:
+    # 测试中禁用定时扫描的自动触发，用例通过 /api/approvals/scan-timeout 手动触发
+    scan-initial-delay-ms: 3600000

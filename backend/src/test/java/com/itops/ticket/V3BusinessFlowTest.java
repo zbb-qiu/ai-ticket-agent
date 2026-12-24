@@ -2,7 +2,10 @@ package com.itops.ticket;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.itops.ticket.automation.AutomationService;
+import com.itops.ticket.entity.ApprovalTask;
+import com.itops.ticket.mapper.ApprovalTaskMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -14,6 +17,8 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -41,6 +46,9 @@ class V3BusinessFlowTest {
 
     @Autowired
     private AutomationService automationService;
+
+    @Autowired
+    private ApprovalTaskMapper approvalTaskMapper;
 
     @Test
     void serviceCatalogAndAutomationRules() throws Exception {
@@ -506,6 +514,79 @@ class V3BusinessFlowTest {
                         .param("end", "2027-01-11 23:59:59"))
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.length()").value(3));
+    }
+
+    @Test
+    void approvalTimeoutRemindAndAutoApprove() throws Exception {
+        String adminToken = login("admin", "admin123");
+
+        // 1. 两级模板：第一节点超时催办，第二节点超时自动通过
+        MvcResult tplRes = mockMvc.perform(post("/api/approval/templates")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"超时治理测试模板\",\"bizType\":\"CHANGE\",\"enabled\":true,\"nodes\":["
+                                + "{\"nodeName\":\"主管审批\",\"approverType\":\"USER\",\"approverValue\":\"1\",\"timeoutMinutes\":1,\"timeoutAction\":\"REMIND\"},"
+                                + "{\"nodeName\":\"管理员审批\",\"approverType\":\"USER\",\"approverValue\":\"1\",\"timeoutMinutes\":1,\"timeoutAction\":\"AUTO_APPROVE\"}]}"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.nodes[0].timeoutMinutes").value(1))
+                .andExpect(jsonPath("$.data.nodes[0].timeoutAction").value("REMIND"))
+                .andExpect(jsonPath("$.data.nodes[1].timeoutAction").value("AUTO_APPROVE"))
+                .andReturn();
+        long templateId = read(tplRes).path("data").path("template").path("id").asLong();
+
+        // 2. 提交变更生成审批实例与第一节点任务
+        long changeId = createChange(adminToken, "审批超时测试变更", null, "2027-02-01 10:00:00", "2027-02-01 11:00:00");
+        mockMvc.perform(post("/api/changes/" + changeId + "/submit")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"templateId\":" + templateId + "}"))
+                .andExpect(jsonPath("$.code").value(0));
+        MvcResult detailRes = mockMvc.perform(get("/api/changes/" + changeId).header("Authorization", "Bearer " + adminToken))
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        long instanceId = read(detailRes).path("data").path("approval").path("instance").path("id").asLong();
+
+        // 3. 回拨第一节点任务截止时间模拟超时 -> 扫描触发催办
+        ApprovalTask node1 = pendingTask(instanceId, 1);
+        node1.setDeadline(LocalDateTime.now().minusMinutes(1));
+        approvalTaskMapper.updateById(node1);
+        mockMvc.perform(post("/api/approvals/scan-timeout").header("Authorization", "Bearer " + adminToken))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.reminded").value(1))
+                .andExpect(jsonPath("$.data.approved").value(0));
+        // 重复扫描不重复催办（reminded 条件更新幂等）
+        mockMvc.perform(post("/api/approvals/scan-timeout").header("Authorization", "Bearer " + adminToken))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.reminded").value(0));
+        assertThat(approvalTaskMapper.selectById(node1.getId()).getReminded()).isEqualTo(1);
+
+        // 4. 人工通过第一节点 -> 生成第二节点任务
+        mockMvc.perform(post("/api/approvals/" + instanceId + "/approve")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"comment\":\"一级同意\"}"))
+                .andExpect(jsonPath("$.code").value(0));
+
+        // 5. 回拨第二节点截止时间 -> 扫描触发自动通过，实例结束并回调变更变为已批准
+        ApprovalTask node2 = pendingTask(instanceId, 2);
+        node2.setDeadline(LocalDateTime.now().minusMinutes(1));
+        approvalTaskMapper.updateById(node2);
+        mockMvc.perform(post("/api/approvals/scan-timeout").header("Authorization", "Bearer " + adminToken))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.approved").value(1));
+        mockMvc.perform(get("/api/changes/" + changeId).header("Authorization", "Bearer " + adminToken))
+                .andExpect(jsonPath("$.data.change.status").value(2));
+        mockMvc.perform(get("/api/approvals/" + instanceId).header("Authorization", "Bearer " + adminToken))
+                .andExpect(jsonPath("$.data.instance.status").value(1));
+    }
+
+    private ApprovalTask pendingTask(long instanceId, int nodeNo) {
+        List<ApprovalTask> tasks = approvalTaskMapper.selectList(new LambdaQueryWrapper<ApprovalTask>()
+                .eq(ApprovalTask::getInstanceId, instanceId)
+                .eq(ApprovalTask::getNodeNo, nodeNo)
+                .eq(ApprovalTask::getStatus, 0));
+        assertThat(tasks).isNotEmpty();
+        return tasks.get(0);
     }
 
     // ==================== 工具方法 ====================

@@ -83,6 +83,10 @@ app:
     auto-close: ${WEBHOOK_AUTO_CLOSE:true}
     # 告警自动建单使用的系统账号 ID（默认 1 管理员）
     system-user-id: ${WEBHOOK_SYSTEM_USER_ID:1}
+  approval:
+    # 审批超时扫描间隔（毫秒），默认 60 秒
+    scan-interval-ms: ${APPROVAL_SCAN_INTERVAL_MS:60000}
+    scan-initial-delay-ms: ${APPROVAL_SCAN_INITIAL_DELAY_MS:30000}
 
 springdoc:
   swagger-ui:

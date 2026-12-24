@@ -83,6 +83,23 @@ r = c.post("/api/approval/templates", headers=H(admin_t), json={
 good, body = ok(r)
 template_id = ((body.get("data") or {}).get("template") or {}).get("id")
 check("创建两级审批模板", good and template_id, body)
+# 节点级超时配置与手动扫描入口
+r = c.post("/api/approval/templates", headers=H(admin_t), json={
+    "name": f"验收超时模板-{stamp}", "bizType": "CHANGE", "enabled": True,
+    "nodes": [
+        {"nodeName": "主管审批", "approverType": "USER", "approverValue": "1", "timeoutMinutes": 30, "timeoutAction": "REMIND"},
+        {"nodeName": "管理员审批", "approverType": "USER", "approverValue": "1", "timeoutMinutes": 30, "timeoutAction": "AUTO_APPROVE"},
+    ]})
+timeout_nodes = (r.json().get("data") or {}).get("nodes") or []
+check("审批模板节点支持超时催办/自动通过配置", r.json().get("code") == 0 and len(timeout_nodes) == 2
+      and timeout_nodes[0].get("timeoutMinutes") == 30 and timeout_nodes[0].get("timeoutAction") == "REMIND"
+      and timeout_nodes[1].get("timeoutAction") == "AUTO_APPROVE", r.text[:200])
+r = c.post("/api/approvals/scan-timeout", headers=H(admin_t))
+body = r.json()
+check("审批超时扫描接口返回统计", body.get("code") == 0
+      and {"scanned", "reminded", "approved", "skipped"} <= set((body.get("data") or {}).keys()), body)
+r = c.post("/api/approvals/scan-timeout", headers=H(emp_t))
+check("普通员工无权触发超时扫描（40300）", r.json().get("code") == 40300, r.text[:150])
 r = c.post("/api/changes", headers=H(admin_t), json={
     "title": f"升级 VPN 网关-{stamp}", "description": "升级网关固件到最新稳定版", "changeType": 0, "riskLevel": 1,
     "plan": "滚动升级，逐台摘流", "rollbackPlan": "回滚旧镜像并恢复配置",

@@ -8,7 +8,8 @@ public final class ApprovalDtos {
     private ApprovalDtos() {
     }
 
-    public record NodeRequest(String nodeName, String approverType, String approverValue) {
+    public record NodeRequest(String nodeName, String approverType, String approverValue,
+                              Integer timeoutMinutes, String timeoutAction) {
     }
 
     public record TemplateRequest(String name, String bizType, String description, Boolean enabled,

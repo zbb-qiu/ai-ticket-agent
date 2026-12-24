@@ -107,6 +107,12 @@ public class ApprovalService {
                     throw new BusinessException(ResultCode.BAD_REQUEST, "指定人审批节点必须填写用户 ID");
                 }
             }
+            if (n.timeoutMinutes() != null && n.timeoutMinutes() < 1) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "审批时限必须为正整数（分钟）");
+            }
+            if (StringUtils.hasText(n.timeoutAction()) && !List.of("REMIND", "AUTO_APPROVE").contains(n.timeoutAction())) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "超时动作仅支持 REMIND / AUTO_APPROVE");
+            }
         }
         LocalDateTime now = LocalDateTime.now();
         ApprovalTemplate template;
@@ -138,6 +144,9 @@ public class ApprovalService {
             node.setNodeName(n.nodeName().trim());
             node.setApproverType(n.approverType());
             node.setApproverValue(StringUtils.hasText(n.approverValue()) ? n.approverValue().trim() : null);
+            node.setTimeoutMinutes(n.timeoutMinutes());
+            node.setTimeoutAction(n.timeoutMinutes() == null ? "REMIND"
+                    : (StringUtils.hasText(n.timeoutAction()) ? n.timeoutAction().trim().toUpperCase() : "REMIND"));
             node.setCreateTime(now);
             nodeMapper.insert(node);
         }
@@ -194,22 +203,31 @@ public class ApprovalService {
             throw new BusinessException(ResultCode.APPROVAL_STATUS_INVALID);
         }
         ApprovalTask task = findPendingTask(instance, operator.getId());
+        if (!finishTaskAndAdvance(instance, task, operator.getId(), comment, "APPROVE")) {
+            throw new BusinessException(ResultCode.APPROVAL_STATUS_INVALID);
+        }
+        return requireInstance(instanceId);
+    }
+
+    /**
+     * 完成任务并按节点推进：任务用条件更新（status=0）防并发重复处理；节点内任一审批人处理即失效其他待办；
+     * 有下一节点则生成下一节点任务，否则实例通过并触发业务回调。
+     */
+    private boolean finishTaskAndAdvance(ApprovalInstance instance, ApprovalTask task, Long actorId, String comment, String action) {
         int rows = taskMapper.update(null, new LambdaUpdateWrapper<ApprovalTask>()
                 .eq(ApprovalTask::getId, task.getId()).eq(ApprovalTask::getStatus, 0)
                 .set(ApprovalTask::getStatus, 1)
                 .set(ApprovalTask::getComment, comment)
                 .set(ApprovalTask::getHandledTime, LocalDateTime.now()));
         if (rows == 0) {
-            throw new BusinessException(ResultCode.APPROVAL_STATUS_INVALID);
+            return false;
         }
-        addRecord(instanceId, task.getId(), operator.getId(), "APPROVE", comment);
-        // 任一审批人同意即通过当前节点，其余待办置为失效
-        invalidateOtherTasks(instanceId, instance.getCurrentNodeNo(), task.getId());
-
+        addRecord(instance.getId(), task.getId(), actorId, action, comment);
+        invalidateOtherTasks(instance.getId(), instance.getCurrentNodeNo(), task.getId());
         ApprovalTemplateNode next = nextNode(instance.getTemplateId(), instance.getCurrentNodeNo());
         if (next != null) {
             int moved = instanceMapper.update(null, new LambdaUpdateWrapper<ApprovalInstance>()
-                    .eq(ApprovalInstance::getId, instanceId)
+                    .eq(ApprovalInstance::getId, instance.getId())
                     .eq(ApprovalInstance::getStatus, 0)
                     .eq(ApprovalInstance::getCurrentNodeNo, instance.getCurrentNodeNo())
                     .set(ApprovalInstance::getCurrentNodeNo, next.getNodeNo())
@@ -218,10 +236,10 @@ public class ApprovalService {
                 throw new BusinessException(ResultCode.APPROVAL_STATUS_INVALID);
             }
             createTasks(instance, next, instance.getApplicantId());
-            return requireInstance(instanceId);
+            return true;
         }
         int finished = instanceMapper.update(null, new LambdaUpdateWrapper<ApprovalInstance>()
-                .eq(ApprovalInstance::getId, instanceId)
+                .eq(ApprovalInstance::getId, instance.getId())
                 .eq(ApprovalInstance::getStatus, 0)
                 .eq(ApprovalInstance::getCurrentNodeNo, instance.getCurrentNodeNo())
                 .set(ApprovalInstance::getStatus, 1)
@@ -230,7 +248,73 @@ public class ApprovalService {
             throw new BusinessException(ResultCode.APPROVAL_STATUS_INVALID);
         }
         fireCallback(instance.getBizType(), instance.getBizId(), true);
-        return requireInstance(instanceId);
+        return true;
+    }
+
+    /**
+     * 扫描超时审批任务：REMIND 节点发催办通知（条件更新 reminded 0→1 保证只催一次），
+     * AUTO_APPROVE 节点由系统自动同意并推进下一节点或结束实例。
+     * 定时任务每分钟调用，也可通过 POST /api/approvals/scan-timeout 手动补偿触发。
+     */
+    @Transactional
+    public Map<String, Object> scanTimeoutTasks() {
+        LocalDateTime now = LocalDateTime.now();
+        List<ApprovalTask> overdue = taskMapper.selectList(new LambdaQueryWrapper<ApprovalTask>()
+                .eq(ApprovalTask::getStatus, 0)
+                .isNotNull(ApprovalTask::getDeadline)
+                .le(ApprovalTask::getDeadline, now)
+                .orderByAsc(ApprovalTask::getId)
+                .last("LIMIT 200"));
+        int reminded = 0;
+        int approved = 0;
+        int skipped = 0;
+        for (ApprovalTask task : overdue) {
+            ApprovalInstance instance = instanceMapper.selectById(task.getInstanceId());
+            if (instance == null || instance.getStatus() != 0
+                    || !Objects.equals(instance.getCurrentNodeNo(), task.getNodeNo())) {
+                skipped++;
+                continue;
+            }
+            ApprovalTemplateNode node = nodeMapper.selectOne(new LambdaQueryWrapper<ApprovalTemplateNode>()
+                    .eq(ApprovalTemplateNode::getTemplateId, instance.getTemplateId())
+                    .eq(ApprovalTemplateNode::getNodeNo, task.getNodeNo())
+                    .last("LIMIT 1"));
+            String action = node == null || !StringUtils.hasText(node.getTimeoutAction())
+                    ? "REMIND" : node.getTimeoutAction().trim().toUpperCase();
+            if ("AUTO_APPROVE".equals(action)) {
+                boolean done = finishTaskAndAdvance(instance, task, task.getApproverId(),
+                        "审批超时，系统自动通过", "AUTO_APPROVE");
+                if (done) {
+                    notificationService.notify(instance.getApplicantId(), "APPROVAL", "审批超时自动通过",
+                            "审批「" + instance.getTitle() + "」节点「" + task.getNodeName() + "」超时，系统已自动通过",
+                            "APPROVAL", instance.getId());
+                    approved++;
+                } else {
+                    skipped++;
+                }
+            } else {
+                int rows = taskMapper.update(null, new LambdaUpdateWrapper<ApprovalTask>()
+                        .eq(ApprovalTask::getId, task.getId())
+                        .eq(ApprovalTask::getStatus, 0)
+                        .eq(ApprovalTask::getReminded, 0)
+                        .set(ApprovalTask::getReminded, 1));
+                if (rows > 0) {
+                    notificationService.notify(task.getApproverId(), "APPROVAL", "审批超时催办",
+                            "审批「" + instance.getTitle() + "」节点「" + task.getNodeName() + "」已超过审批时限，请尽快处理",
+                            "APPROVAL", instance.getId());
+                    addRecord(instance.getId(), task.getId(), task.getApproverId(), "REMIND", "审批超时自动催办");
+                    reminded++;
+                } else {
+                    skipped++;
+                }
+            }
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("scanned", overdue.size());
+        result.put("reminded", reminded);
+        result.put("approved", approved);
+        result.put("skipped", skipped);
+        return result;
     }
 
     @Transactional
@@ -349,6 +433,8 @@ public class ApprovalService {
             vo.put("status", t.getStatus());
             vo.put("comment", t.getComment());
             vo.put("handledTime", t.getHandledTime());
+            vo.put("deadline", t.getDeadline());
+            vo.put("reminded", t.getReminded());
             taskVos.add(vo);
         }
         List<ApprovalRecord> records = recordMapper.selectList(new LambdaQueryWrapper<ApprovalRecord>()
@@ -415,6 +501,8 @@ public class ApprovalService {
                     "审批节点「" + node.getNodeName() + "」无法解析审批人，请检查模板配置或组长设置");
         }
         LocalDateTime now = LocalDateTime.now();
+        LocalDateTime deadline = node.getTimeoutMinutes() != null && node.getTimeoutMinutes() > 0
+                ? now.plusMinutes(node.getTimeoutMinutes()) : null;
         for (Long approverId : approvers) {
             ApprovalTask task = new ApprovalTask();
             task.setInstanceId(instance.getId());
@@ -422,6 +510,8 @@ public class ApprovalService {
             task.setNodeName(node.getNodeName());
             task.setApproverId(approverId);
             task.setStatus(0);
+            task.setDeadline(deadline);
+            task.setReminded(0);
             task.setCreateTime(now);
             taskMapper.insert(task);
             notificationService.notify(approverId, "APPROVAL", "待审批：" + instance.getTitle(),

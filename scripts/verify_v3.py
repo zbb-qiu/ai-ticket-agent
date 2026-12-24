@@ -68,6 +68,21 @@ for _ in range(31):
 check("同一 IP 1 分钟内第 31 次登录被限流（42900）",
       login_codes[:30].count(40101) == 30 and login_codes[30] == 42900, login_codes[-3:])
 
+print("== 1.2 权限变更实时生效 ==")
+r = c.get("/api/admin/roles", headers=H(admin_t))
+emp_role = next((x for x in (r.json().get("data") or []) if x.get("code") == "EMPLOYEE"), None)
+emp_perms = list((emp_role or {}).get("perms") or [])
+r = c.get("/api/automations", headers=H(emp_t))
+check("变更前员工无权访问自动化规则（40300）", r.json().get("code") == 40300, r.text[:150])
+r = c.put("/api/admin/roles/EMPLOYEE/permissions", headers=H(admin_t), json={"perms": emp_perms + ["automation:view"]})
+check("管理员为员工角色新增权限", r.json().get("code") == 0, r.text[:150])
+r = c.get("/api/automations", headers=H(emp_t))
+check("不重新登录，旧 token 实时获得新权限", r.json().get("code") == 0, r.text[:150])
+r = c.put("/api/admin/roles/EMPLOYEE/permissions", headers=H(admin_t), json={"perms": emp_perms})
+check("管理员回收员工角色权限", r.json().get("code") == 0, r.text[:150])
+r = c.get("/api/automations", headers=H(emp_t))
+check("权限回收后旧 token 实时失效（40300）", r.json().get("code") == 40300, r.text[:150])
+
 print("== 2. 问题管理 ==")
 r = c.post("/api/problems", headers=H(sup_t), json={
     "title": f"VPN 网关偶发超时-{stamp}", "description": "高峰期 VPN 连接超时，影响远程办公", "priority": 2, "category": "网络/VPN"})
@@ -377,6 +392,27 @@ content = r.content
 check("CSV 导出带 UTF-8 BOM 与表头", r.status_code == 200 and content[:3] == b"\xef\xbb\xbf"
       and "工单ID,标题,优先级,状态".encode("utf-8") in content, content[:80])
 check("CSV Content-Type 为 text/csv", "text/csv" in r.headers.get("content-type", ""), r.headers.get("content-type"))
+
+print("== 11.1 批量指派（后端批量接口） ==")
+r = c.post("/api/tickets", headers=H(emp_t), json={
+    "title": f"批量指派验收单-{stamp}", "description": "用于批量指派验收", "priority": 1})
+batch_ok_ticket = (r.json().get("data") or {}).get("id")
+r = c.post("/api/tickets", headers=H(emp_t), json={
+    "title": f"批量指派已取消单-{stamp}", "description": "稍后取消", "priority": 1})
+batch_closed_ticket = (r.json().get("data") or {}).get("id")
+r = c.post(f"/api/tickets/{batch_closed_ticket}/close", headers=H(emp_t), json={"remark": "取消"})
+r = c.post("/api/tickets/batch-assign", headers=H(emp_t), json={"ids": [batch_ok_ticket], "handlerId": eng_u["id"]})
+check("员工调用批量指派被拒（40300）", r.json().get("code") == 40300, r.text[:150])
+r = c.post("/api/tickets/batch-assign", headers=H(sup_t), json={
+    "ids": [batch_ok_ticket, batch_closed_ticket, 99999999], "handlerId": eng_u["id"], "remark": "批量验收"})
+batch_body = r.json().get("data") or {}
+check("批量指派返回部分成功结构（1 成功 / 2 失败）",
+      r.json().get("code") == 0 and batch_body.get("total") == 3 and batch_body.get("success") == 1
+      and batch_body.get("failed") == 2 and len(batch_body.get("results") or []) == 3, r.text[:200])
+r = c.get(f"/api/tickets/{batch_ok_ticket}", headers=H(admin_t))
+check("批量指派成功的工单已进入处理中并绑定处理人",
+      (r.json().get("data") or {}).get("status") == 1 and (r.json().get("data") or {}).get("handlerId") == eng_u["id"],
+      r.text[:200])
 
 print("== 12. 前端入口 ==")
 r = httpx.get(FRONT, timeout=20)

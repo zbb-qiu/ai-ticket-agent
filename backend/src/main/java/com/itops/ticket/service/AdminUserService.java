@@ -13,6 +13,7 @@ import com.itops.ticket.enums.Role;
 import com.itops.ticket.mapper.DepartmentMapper;
 import com.itops.ticket.mapper.UserMapper;
 import com.itops.ticket.security.LoginUser;
+import com.itops.ticket.security.PermVersionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -35,6 +36,7 @@ public class AdminUserService {
     private final PasswordEncoder passwordEncoder;
     private final PermService permService;
     private final AuditService auditService;
+    private final PermVersionService permVersionService;
 
     public PageResult<UserVO> page(Integer role, Long deptId, String keyword, long page, long size) {
         LambdaQueryWrapper<User> wrapper = new LambdaQueryWrapper<User>()
@@ -129,6 +131,8 @@ public class AdminUserService {
         }
         existing.setUpdateTime(LocalDateTime.now());
         userMapper.updateById(existing);
+        // 角色/处理组/启停/密码变更均递增权限版本，旧 token 自动刷新或失效
+        permVersionService.bumpVersion();
         auditService.record("USER_UPDATE", "USER", String.valueOf(id),
                 "更新用户 " + existing.getUsername() + "，角色 " + Role.nameOf(existing.getRole())
                         + (request.getPassword() != null && !request.getPassword().isBlank() ? "（重置密码）" : ""));
@@ -149,6 +153,7 @@ public class AdminUserService {
                 .eq(User::getId, id)
                 .set(User::getEnabled, 0)
                 .set(User::getUpdateTime, LocalDateTime.now()));
+        permVersionService.bumpVersion();
         auditService.record("USER_DISABLE", "USER", String.valueOf(id), "停用用户 " + existing.getUsername());
     }
 

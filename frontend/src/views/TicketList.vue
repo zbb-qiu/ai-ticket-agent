@@ -383,24 +383,21 @@ async function doBatchAssign() {
     return
   }
   assigning.value = true
-  let ok = 0
-  let skipped = 0
   try {
-    for (const id of selectedKeys.value) {
-      const row = rows.value.find((r) => r.id === id)
-      // 只有待处理工单可指派，避免逐条请求后整批报错
-      if (!row || row.status !== 0) {
-        skipped++
-        continue
-      }
-      try {
-        await ticketApi.assign(id, { handlerId: batchHandlerId.value, remark: batchRemark.value || undefined })
-        ok++
-      } catch (e) {
-        skipped++
-      }
+    // 后端批量接口逐条独立事务执行，返回成功/失败明细，部分失败不影响已成功的工单
+    const res: any = await ticketApi.batchAssign({
+      ids: selectedKeys.value,
+      handlerId: batchHandlerId.value,
+      remark: batchRemark.value || undefined,
+    })
+    if (res.failed > 0) {
+      const firstFail = (res.results || []).find((r: any) => !r.success)
+      message.warning(
+        `批量指派完成：成功 ${res.success} 条，失败 ${res.failed} 条${firstFail?.message ? `（如 #${firstFail.id}：${firstFail.message}）` : ''}`
+      )
+    } else {
+      message.success(`批量指派完成：成功 ${res.success} 条`)
     }
-    message.success(`批量指派完成：成功 ${ok} 条${skipped ? `，跳过 ${skipped} 条` : ''}`)
     batchAssignOpen.value = false
     selectedKeys.value = []
     batchHandlerId.value = undefined

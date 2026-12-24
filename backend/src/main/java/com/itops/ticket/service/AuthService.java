@@ -12,6 +12,7 @@ import com.itops.ticket.entity.User;
 import com.itops.ticket.enums.Role;
 import com.itops.ticket.mapper.DepartmentMapper;
 import com.itops.ticket.mapper.UserMapper;
+import com.itops.ticket.security.PermVersionService;
 import com.itops.ticket.security.JwtUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
@@ -29,6 +30,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtUtils jwtUtils;
     private final PermService permService;
+    private final PermVersionService permVersionService;
 
     public UserVO register(RegisterRequest request) {
         String username = request.getUsername().trim();
@@ -72,7 +74,7 @@ public class AuthService {
         Set<String> perms = permService.permsOfRole(user.getRole());
         LoginResponse response = new LoginResponse();
         response.setToken(jwtUtils.generateToken(user.getId(), user.getUsername(), user.getRole(),
-                user.getDeptId(), perms));
+                user.getDeptId(), perms, permVersionService.currentVersion()));
         response.setTokenType("Bearer");
         response.setExpiresIn(jwtUtils.getExpireSeconds());
         response.setUser(toVO(user, perms));

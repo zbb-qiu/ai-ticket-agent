@@ -7,6 +7,7 @@ import com.itops.ticket.dto.CommentRequest;
 import com.itops.ticket.dto.CommentVO;
 import com.itops.ticket.dto.RateRequest;
 import com.itops.ticket.dto.TicketActionRequest;
+import com.itops.ticket.dto.TicketBatchDtos;
 import com.itops.ticket.dto.TicketCreateRequest;
 import com.itops.ticket.dto.TicketDetailVO;
 import com.itops.ticket.dto.TicketQuery;
@@ -20,6 +21,7 @@ import com.itops.ticket.ratelimit.RateLimit;
 import com.itops.ticket.security.SecurityUtils;
 import com.itops.ticket.service.AttachmentService;
 import com.itops.ticket.service.TicketCommentService;
+import com.itops.ticket.service.TicketBatchService;
 import com.itops.ticket.service.TicketService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +52,7 @@ import java.util.Map;
 public class TicketController {
 
     private final TicketService ticketService;
+    private final TicketBatchService ticketBatchService;
     private final TicketCommentService commentService;
     private final AttachmentService attachmentService;
 
@@ -86,6 +89,13 @@ public class TicketController {
     @PutMapping("/{id}/status")
     public Result<TicketDetailVO> changeStatus(@PathVariable Long id, @Valid @RequestBody TicketStatusRequest request) {
         return Result.ok(ticketService.changeStatus(id, request, SecurityUtils.getLoginUser()));
+    }
+
+    /** 批量指派：逐条独立事务执行，返回成功/失败明细（部分成功不整体回滚） */
+    @PostMapping("/batch-assign")
+    @PreAuthorize("hasAuthority('ticket:assign')")
+    public Result<Map<String, Object>> batchAssign(@RequestBody TicketBatchDtos.BatchAssignRequest request) {
+        return Result.ok(ticketBatchService.batchAssign(request, SecurityUtils.getLoginUser()));
     }
 
     @PostMapping("/{id}/assign")

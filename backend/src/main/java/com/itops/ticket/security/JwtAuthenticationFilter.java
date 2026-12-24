@@ -3,7 +3,10 @@ package com.itops.ticket.security;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.itops.ticket.common.Result;
 import com.itops.ticket.common.ResultCode;
+import com.itops.ticket.entity.User;
 import com.itops.ticket.enums.Role;
+import com.itops.ticket.mapper.UserMapper;
+import com.itops.ticket.service.PermService;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -38,6 +41,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtUtils jwtUtils;
     private final ObjectMapper objectMapper;
+    private final PermVersionService permVersionService;
+    private final PermService permService;
+    private final UserMapper userMapper;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
@@ -66,6 +72,20 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         perms.add(String.valueOf(p));
                     }
                 }
+            }
+
+            // 权限版本比对：角色权限/用户角色变更后，旧 token 的 pv 落后于当前版本，
+            // 回源 DB 重新加载最新角色、处理组与权限点（被停用用户直接拒绝），实现权限变更实时生效
+            Number pvClaim = (Number) claims.get("pv");
+            long tokenVersion = pvClaim == null ? 0L : pvClaim.longValue();
+            if (tokenVersion != permVersionService.currentVersion()) {
+                User latest = userMapper.selectById(userId);
+                if (latest == null || (latest.getEnabled() != null && latest.getEnabled() == 0)) {
+                    throw new IllegalStateException("用户不存在或已停用");
+                }
+                role = latest.getRole() == null ? role : latest.getRole();
+                deptId = latest.getDeptId();
+                perms = permService.permsOfRole(role);
             }
 
             LoginUser loginUser = new LoginUser(userId, username, role, deptId, perms);

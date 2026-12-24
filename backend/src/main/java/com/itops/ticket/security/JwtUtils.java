@@ -31,15 +31,18 @@ public class JwtUtils {
 
     /**
      * 权限点与部门写入 JWT：无状态鉴权，接口层不查库。
-     * 代价是管理员调整角色权限/用户角色后，旧 token 在过期前仍按旧权限生效（重新登录即可刷新）。
+     * 同时写入权限版本号 pv：角色权限/用户角色变更时版本递增，过滤器发现版本不一致会回源刷新权限，
+     * 使权限变更实时生效且无需强制用户重新登录。
      */
-    public String generateToken(Long userId, String username, int role, Long deptId, Collection<String> perms) {
+    public String generateToken(Long userId, String username, int role, Long deptId,
+                                Collection<String> perms, long permVersion) {
         Date now = new Date();
         var builder = Jwts.builder()
                 .subject(String.valueOf(userId))
                 .claim("username", username)
                 .claim("role", role)
                 .claim("perms", perms == null ? List.of() : perms)
+                .claim("pv", permVersion)
                 .issuedAt(now)
                 .expiration(new Date(now.getTime() + expireMillis));
         if (deptId != null) {

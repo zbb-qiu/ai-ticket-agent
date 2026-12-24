@@ -15,6 +15,8 @@ export const ticketApi = {
   detail: (id: number | string) => http.get(`/tickets/${id}`),
   update: (id: number | string, data: any) => http.put(`/tickets/${id}`, data),
   assign: (id: number | string, data: any) => http.post(`/tickets/${id}/assign`, data),
+  batchAssign: (data: { ids: number[]; handlerId?: number; groupId?: number; remark?: string }) =>
+    http.post('/tickets/batch-assign', data),
   transfer: (id: number | string, data: any) => http.post(`/tickets/${id}/transfer`, data),
   resolve: (id: number | string, remark?: string) => http.post(`/tickets/${id}/resolve`, { remark }),
   accept: (id: number | string, remark?: string) => http.post(`/tickets/${id}/accept`, { remark }),

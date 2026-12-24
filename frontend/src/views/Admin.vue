@@ -111,7 +111,7 @@
             type="warning"
             show-icon
             style="margin-bottom: 16px"
-            message="权限点变更后，对应角色用户需重新登录刷新 JWT 才会生效；管理员自身权限被回收时同样需要重新登录。"
+            message="权限点变更保存后实时生效：系统通过权限版本号识别旧 token 并自动回源刷新权限，无需用户重新登录；被停用用户的旧 token 将立即失效。"
           />
           <a-row :gutter="16">
             <a-col :xs="24" :lg="6">
@@ -648,7 +648,7 @@ async function saveRolePerms() {
   savingPerms.value = true
   try {
     await adminApi.updateRolePerms(activeRoleCode.value, rolePerms.value)
-    message.success('权限点已保存，相关用户需重新登录生效')
+    message.success('权限点已保存并实时生效')
     await loadRoles()
   } finally {
     savingPerms.value = false

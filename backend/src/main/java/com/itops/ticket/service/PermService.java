@@ -2,6 +2,7 @@ package com.itops.ticket.service;
 
 import com.itops.ticket.enums.Role;
 import com.itops.ticket.mapper.SysRolePermissionMapper;
+import com.itops.ticket.security.PermVersionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,6 +17,7 @@ import java.util.Set;
 public class PermService {
 
     private final SysRolePermissionMapper rolePermissionMapper;
+    private final PermVersionService permVersionService;
 
     public Set<String> permsOfRole(Integer role) {
         return permsOfRoleCode(Role.codeOf(role));
@@ -35,5 +37,7 @@ public class PermService {
         for (String perm : perms) {
             rolePermissionMapper.insertOne(roleCode, perm);
         }
+        // 权限点变更后递增版本号：旧 JWT 在下一次请求会被过滤器识别并回源刷新权限
+        permVersionService.bumpVersion();
     }
 }

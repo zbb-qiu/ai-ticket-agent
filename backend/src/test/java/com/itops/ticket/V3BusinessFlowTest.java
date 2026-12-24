@@ -19,6 +19,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -604,6 +605,98 @@ class V3BusinessFlowTest {
         mockMvc.perform(get("/api/tickets/" + ticketId2).header("Authorization", "Bearer " + employeeToken))
                 .andExpect(jsonPath("$.data.approvalStatus").value(2))
                 .andExpect(jsonPath("$.data.status").value(4));
+    }
+
+    @Test
+    void permissionChangeTakesEffectImmediately() throws Exception {
+        String adminToken = login("admin", "admin123");
+        String employeeToken = login("employee", "employee123");
+        long engineerId = userIdOf("engineer", "engineer123");
+
+        // 1. 变更前：员工无 ticket:assign 权限，指派被拒 40300
+        long ticketId = createTicket(employeeToken, "权限实时生效测试工单", 1);
+        mockMvc.perform(post("/api/tickets/" + ticketId + "/assign")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"handlerId\":" + engineerId + "}"))
+                .andExpect(jsonPath("$.code").value(40300));
+
+        // 2. 管理员给 EMPLOYEE 角色增加 ticket:assign 权限
+        MvcResult meRes = mockMvc.perform(get("/api/auth/me").header("Authorization", "Bearer " + employeeToken))
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        List<String> originalPerms = new ArrayList<>();
+        read(meRes).path("data").path("perms").forEach(n -> originalPerms.add(n.asText()));
+        List<String> granted = new ArrayList<>(originalPerms);
+        granted.add("ticket:assign");
+        mockMvc.perform(put("/api/admin/roles/EMPLOYEE/permissions")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("perms", granted))))
+                .andExpect(jsonPath("$.code").value(0));
+
+        // 3. 不重新登录，复用旧 token：过滤器发现权限版本变化 -> 回源刷新权限 -> 指派成功
+        mockMvc.perform(post("/api/tickets/" + ticketId + "/assign")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"handlerId\":" + engineerId + "}"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.status").value(1))
+                .andExpect(jsonPath("$.data.handlerId").value(engineerId));
+
+        // 4. 恢复权限：旧 token 的权限被回收，再次指派被拒
+        mockMvc.perform(put("/api/admin/roles/EMPLOYEE/permissions")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("perms", originalPerms))))
+                .andExpect(jsonPath("$.code").value(0));
+        long ticketId2 = createTicket(employeeToken, "权限回收测试工单", 1);
+        mockMvc.perform(post("/api/tickets/" + ticketId2 + "/assign")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"handlerId\":" + engineerId + "}"))
+                .andExpect(jsonPath("$.code").value(40300));
+    }
+
+    @Test
+    void batchAssignPartialSuccess() throws Exception {
+        String adminToken = login("admin", "admin123");
+        String supervisorToken = login("supervisor", "supervisor123");
+        String employeeToken = login("employee", "employee123");
+        long engineerId = userIdOf("engineer", "engineer123");
+
+        long okTicket = createTicket(employeeToken, "批量指派可成功工单", 1);
+        long closedTicket = createTicket(employeeToken, "批量指派已取消工单", 1);
+        mockMvc.perform(post("/api/tickets/" + closedTicket + "/close")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"remark\":\"取消\"}"))
+                .andExpect(jsonPath("$.code").value(0));
+
+        // 普通员工无 ticket:assign 权限 -> 40300
+        mockMvc.perform(post("/api/tickets/batch-assign")
+                        .header("Authorization", "Bearer " + employeeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ids\":[" + okTicket + "],\"handlerId\":" + engineerId + "}"))
+                .andExpect(jsonPath("$.code").value(40300));
+
+        // 主管批量指派：1 条成功、2 条失败（已关闭 + 不存在），部分成功不影响其他
+        mockMvc.perform(post("/api/tickets/batch-assign")
+                        .header("Authorization", "Bearer " + supervisorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ids\":[" + okTicket + "," + closedTicket + ",999999],\"handlerId\":" + engineerId
+                                + ",\"remark\":\"批量指派\"}"))
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.total").value(3))
+                .andExpect(jsonPath("$.data.success").value(1))
+                .andExpect(jsonPath("$.data.failed").value(2))
+                .andExpect(jsonPath("$.data.results[0].success").value(true))
+                .andExpect(jsonPath("$.data.results[1].success").value(false))
+                .andExpect(jsonPath("$.data.results[2].success").value(false));
+
+        mockMvc.perform(get("/api/tickets/" + okTicket).header("Authorization", "Bearer " + adminToken))
+                .andExpect(jsonPath("$.data.status").value(1))
+                .andExpect(jsonPath("$.data.handlerId").value(engineerId));
     }
 
     @Test

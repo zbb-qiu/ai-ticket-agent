@@ -731,8 +731,10 @@ async function onGrab() {
   acting.value = true
   try {
     await ticketApi.grab(ticketId.value)
-    message.success('抢单成功')
+    // 抢单走 MQ 异步落库，接口返回时详情可能仍是待处理，稍后再刷新一次
+    message.success('抢单成功，落库处理中…')
     await load()
+    setTimeout(() => load(), 800)
   } finally {
     acting.value = false
   }
@@ -935,6 +937,12 @@ async function loadSuggestion() {
     if ((res.similar || []).length) {
       ai.similar = res.similar.map((s: any) => ({ ticket_id: s.ticketId, title: s.title }))
     }
+    // 兜底：AI 未返回内容时明确告知用户，而不是点了按钮毫无反应
+    if (!ai.suggestion && !ai.steps.length) {
+      message.info('AI 暂未生成处理建议，请稍后重试或转人工处理')
+    }
+  } catch {
+    // 请求异常已由全局拦截器提示，这里避免未处理的 Promise 异常
   } finally {
     aiLoading.suggestion = false
   }
@@ -945,6 +953,11 @@ async function loadSimilar() {
   try {
     const res: any = await ticketApi.aiSimilar(ticketId.value)
     ai.similar = res || []
+    if (!ai.similar.length) {
+      message.info('暂未找到相似的历史已解决工单')
+    }
+  } catch {
+    // 同上
   } finally {
     aiLoading.similar = false
   }
@@ -954,8 +967,14 @@ async function loadSummary() {
   aiLoading.summary = true
   try {
     const res: any = await ticketApi.aiSummary(ticketId.value)
-    if (res?.summary) ticket.value.aiSummary = res.summary
-    message.success('摘要已生成并保存')
+    if (res?.summary) {
+      ticket.value.aiSummary = res.summary
+      message.success('摘要已生成并保存')
+    } else {
+      message.warning('AI 暂未生成摘要，请稍后重试')
+    }
+  } catch {
+    // 同上
   } finally {
     aiLoading.summary = false
   }
@@ -967,6 +986,11 @@ async function loadDraft() {
     const res: any = await ticketApi.aiReplyDraft(ticketId.value)
     ai.draft = res.draft || ''
     ai.draftMock = !!res.mock
+    if (!ai.draft) {
+      message.info('AI 暂未生成回复草稿，请稍后重试或手动回复')
+    }
+  } catch {
+    // 同上
   } finally {
     aiLoading.draft = false
   }

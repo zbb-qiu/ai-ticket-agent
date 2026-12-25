@@ -3,7 +3,8 @@
 设计要点：
 - 入口条件边按 mode 分流：建单异步分类走 classify；AI 对话走 route。
 - 对话意图用规则判断（省一次大模型调用与额度）：提到「工单/用户 + 数字」走工具分支，其余走 RAG 问答。
-- RAG 检索为空时不调用大模型，直接回复未找到（防幻觉）；工具调用最多 3 轮，防死循环。
+- RAG 严格阈值无命中时先做弱相关兜底（明确标注），仍无依据时输出通用排查思路并提示转人工，
+  既不让用户「问了个寂寞」，也不把无依据内容伪装成知识库结论；工具调用最多 3 轮，防死循环。
 """
 import json
 import re
@@ -15,7 +16,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 
 from .config import Settings
-from .retrieval import expand_queries, is_complex, merge_hits, rerank
+from .retrieval import expand_queries, is_complex, merge_hits, rerank, rule_expand
 from .tools import TOOL_SCHEMAS, BackendTools
 from .vectorstore import VectorStore
 
@@ -23,7 +24,8 @@ CATEGORIES = ["网络/VPN", "账号权限", "硬件设备", "软件应用", "邮
 MAX_TOOL_ROUNDS = 3
 # 多智能体最多调度轮次：Supervisor 每次决定下一个 Agent，超过则强制收口，防止循环烧 token
 MAX_AGENT_ROUNDS = 4
-FALLBACK_ANSWER = "知识库中未找到相关内容，建议转人工处理。"
+# 模型在拿到片段后仍可能输出「未找到」式拒答；reviewer 识别到这些措辞后统一降级为通用排查建议 + 转人工
+REFUSAL_MARKERS = ("知识库中未找到相关内容", "未找到相关内容", "没有找到相关", "暂无相关")
 TOOL_INTENT_RE = re.compile(r"(工单|ticket)\s*#?\d+|(用户|user|工程师|账号)\s*#?\d+", re.IGNORECASE)
 SUPERVISOR_PROMPT = (
     "你是 IT 运维多智能体系统的调度器。根据用户问题和已完成的步骤，决定下一步调用哪个专业 Agent：\n"
@@ -40,6 +42,23 @@ DIAGNOSTIC_PROMPT = (
     "2. 资料不足时明确说明缺少什么信息，并建议转人工；\n"
     "3. 分步骤输出，结尾标注引用的知识库来源（文档名#段落序号）。"
 )
+# 检索不到时的兜底：不冷冰冰拒答，也不冒充知识库内容，而是给出标注清楚的通用排查思路 + 转人工入口
+GENERAL_ADVICE_PROMPT = (
+    "你是企业 IT 运维助手。知识库中没有检索到与该问题直接相关的内容。\n"
+    "请给出通用、保守、可执行的排查建议，严格遵守：\n"
+    "1. 开头先说明「知识库中暂无完全匹配的内容，以下为通用排查思路，仅供参考」；\n"
+    "2. 给出 3~4 条通用自查步骤：确认具体现象与报错信息、检查账号权限、检查网络与客户端配置、收集截图日志；\n"
+    "3. 不要编造公司内部地址、账号、工单号或知识库中不存在的流程；\n"
+    "4. 结尾提示可以点击「转人工建单」提交工单，由工程师跟进。"
+)
+GENERAL_ADVICE_MOCK = (
+    "知识库中暂无完全匹配的内容，以下为通用排查思路，仅供参考：\n"
+    "1. 确认具体现象、报错信息与影响范围（是否只有自己出现）；\n"
+    "2. 检查账号状态、权限以及网络连接是否正常；\n"
+    "3. 尝试重启客户端或清理缓存，并记录报错截图/日志；\n"
+    "4. 如仍无法解决，可点击下方「转人工建单」提交工单，由工程师跟进处理。"
+)
+AI_UNAVAILABLE_ANSWER = "AI 服务暂时不可用，请稍后重试；如急需处理，可点击下方「转人工建单」提交工单。"
 # Agent 编码 → 前端展示名称（SSE agent 事件）
 AGENT_LABELS = {
     "supervisor": "任务调度",
@@ -59,14 +78,14 @@ CLASSIFY_PROMPT = (
 ANSWER_PROMPT = (
     "你是企业 IT 运维知识库助手。请严格依据下面【知识库内容】回答用户问题：\n"
     "1. 只使用知识库内容，不要编造；\n"
-    "2. 如果知识库内容不足以回答，直接回复「知识库中未找到相关内容，建议转人工处理」；\n"
-    "3. 回答结尾用「来源：文档名#段落序号」标注引用。"
+    "2. 如果知识库内容不足以回答，不要只回一句「未找到」：先说明缺少什么信息，再给出 2~3 条通用排查建议，并提示可转人工建单；\n"
+    "3. 回答结尾用「来源：文档名#段落序号」标注引用（仅引用实际使用的知识库内容）。"
 )
 
 AGENT_PROMPT = (
     "你是企业 IT 运维智能助手。\n"
     "1. 需要查询工单或用户信息时，调用提供的工具，不要凭空猜测；\n"
-    "2. 回答只能依据【知识库内容】和【工具返回结果】，两者都没有时直接回复「知识库中未找到相关内容，建议转人工处理」；\n"
+    "2. 回答只能依据【知识库内容】和【工具返回结果】，两者都没有时不要编造：说明缺少什么信息，给出通用排查建议并提示可转人工；\n"
     "3. 回答简洁，必要时标注来源。"
 )
 
@@ -74,8 +93,14 @@ SUGGESTION_PROMPT = (
     "你是资深 IT 运维工程师。请根据【工单信息】【知识库片段】【相似历史工单】给出可执行的排查与处理建议。\n"
     "要求：只输出 JSON，不要输出其它内容，格式："
     '{"suggestion": "总体处理建议（80 字以内）", "steps": ["步骤1", "步骤2", "步骤3"]}；'
-    "内容必须有依据，不要编造知识库与历史工单中没有的信息。"
+    "内容必须有依据，不要编造知识库与历史工单中没有的信息；"
+    "如果【知识库片段】和【相似历史工单】都为空或不足以支撑，suggestion 开头注明"
+    "「知识库与历史工单暂无匹配依据，以下为通用排查建议」，并给出通用保守的自查步骤。"
 )
+FALLBACK_SUGGESTION = {
+    "suggestion": "知识库与历史工单暂无匹配依据，以下为通用排查建议：确认现象与报错信息、检查账号权限与网络、收集日志后转人工。",
+    "steps": ["确认具体现象、报错信息与影响范围", "检查账号权限、网络连接与客户端配置", "收集截图/日志，必要时转二线处理"],
+}
 
 REPLY_DRAFT_PROMPT = (
     "你是 IT 运维工程师，请针对工单生成一段专业、礼貌、可直接发送给报单人的中文回复草稿，"
@@ -111,6 +136,7 @@ class AgentState(TypedDict, total=False):
     need_human: bool
     rounds: int
     gap_score: float          # 未命中时上报的检索相关度（便于后台统计缺口热度）
+    answer_kind: str          # kb 知识库回答 / kb_weak 弱相关参考 / general 通用建议 / tool 工具结果
 
 
 def _context_block(context: list[dict]) -> str:
@@ -194,25 +220,74 @@ class AgentEngine:
         min_score = 0.0 if self.s.use_mock else self.s.rag_min_score
         return rerank(question, merged, top_k, min_score)
 
+    def _search_kb_relaxed(self, question: str, top_k: int = 2) -> list[dict]:
+        """严格阈值无命中时的弱相关兜底：放宽阈值取最相近的 1~2 个片段，由调用方明确标注为弱相关。"""
+        queries = rule_expand(question) or [question]
+        hit_lists = [self.store.search(q, top_k * 2, "kb") for q in queries]
+        merged = merge_hits(hit_lists, top_k * 2)
+        return rerank(question, merged, top_k, 0.0)
+
+    def _general_answer(self, state: AgentState) -> dict:
+        """知识库无匹配时的体验兜底：不冷冰冰拒答，给标注清楚的通用排查思路 + 相似历史工单 + 转人工入口。"""
+        question = state.get("question", "")
+        sources: list[dict] = []
+        try:
+            similar = [h for h in self.store.search(question, 3, "ticket") if h.get("ticket_id") is not None]
+        except Exception:
+            similar = []
+        for s in similar[:2]:
+            sources.append({
+                "doc_name": f"历史工单 #{s.get('ticket_id')}", "chunk_index": s.get("chunk_index", 0),
+                "score": round(float(s.get("score", 0)), 4), "snippet": (s.get("content") or "")[:80], "kind": "ticket",
+            })
+        answer = GENERAL_ADVICE_MOCK
+        if not self.s.use_mock and self.llm is not None:
+            try:
+                sim_block = "\n".join(
+                    f"- #{s.get('ticket_id')} {s.get('title') or ''}: {s.get('content', '')[:160]}" for s in similar
+                ) or "（无）"
+                resp = self.llm.invoke([
+                    SystemMessage(content=GENERAL_ADVICE_PROMPT),
+                    HumanMessage(content=f"用户问题：{question}\n\n【相似历史工单】\n{sim_block}"),
+                ])
+                text = (resp.content if isinstance(resp.content, str) else str(resp.content)).strip()
+                if text:
+                    answer = text
+            except Exception:
+                pass
+        return {"answer": answer, "sources": sources, "answer_kind": "general", "need_human": True, "gap_score": 0.0}
+
     def _retrieve(self, state: AgentState) -> dict:
-        hits = self._search_kb(state.get("question", ""))
+        question = state.get("question", "")
+        hits = self._search_kb(question)
+        kind = "kb"
+        if not hits:
+            # 严格阈值无命中 → 弱相关兜底（明确标注），避免用户什么都拿不到
+            hits = self._search_kb_relaxed(question)
+            kind = "kb_weak" if hits else "kb"
         sources = [
             {"doc_name": h["doc_name"], "chunk_index": h["chunk_index"], "score": h["score"], "snippet": h["content"][:80]}
             for h in hits
         ]
-        return {"context": hits, "sources": sources}
+        return {"context": hits, "sources": sources, "answer_kind": kind}
 
     def _answer(self, state: AgentState) -> dict:
         context = state.get("context") or []
+        weak = state.get("answer_kind") == "kb_weak"
         if self.s.use_mock:
-            return {"answer": f"（Mock 回答）根据知识库：{context[0]['content'][:60] if context else '无相关内容'}"}
-        history = [m for m in (state.get("messages") or []) if isinstance(m, (HumanMessage, AIMessage))]
-        resp = self.llm.invoke([
-            SystemMessage(content=ANSWER_PROMPT),
-            *history,
-            HumanMessage(content=f"{_context_block(context)}\n\n用户问题：{state['question']}"),
-        ])
-        return {"answer": resp.content if isinstance(resp.content, str) else str(resp.content)}
+            answer = f"（Mock 回答）根据知识库：{context[0]['content'][:60] if context else '无相关内容'}"
+        else:
+            history = [m for m in (state.get("messages") or []) if isinstance(m, (HumanMessage, AIMessage))]
+            weak_note = "\n注意：以上资料与问题的相关度较低，若不足以回答，请明确说明并给出通用排查思路，不要编造。" if weak else ""
+            resp = self.llm.invoke([
+                SystemMessage(content=ANSWER_PROMPT),
+                *history,
+                HumanMessage(content=f"{_context_block(context)}{weak_note}\n\n用户问题：{state['question']}"),
+            ])
+            answer = resp.content if isinstance(resp.content, str) else str(resp.content)
+        if weak:
+            answer = "知识库仅检索到弱相关资料，以下回答供参考：\n" + answer
+        return {"answer": answer, "answer_kind": state.get("answer_kind", "kb"), "need_human": bool(weak)}
 
     def _agent(self, state: AgentState) -> dict:
         question = state.get("question", "")
@@ -243,8 +318,9 @@ class AgentEngine:
 
     def _fallback(self, state: AgentState) -> dict:
         if state.get("intent") == "unknown":
-            return {"answer": "请描述你遇到的 IT 问题，例如「VPN 连不上怎么排查」。", "need_human": False}
-        return {"answer": FALLBACK_ANSWER, "need_human": True}
+            return {"answer": "请描述你遇到的 IT 问题，例如「VPN 连不上怎么排查」；也可以直接点击下方「转人工建单」。",
+                    "need_human": False, "answer_kind": "general"}
+        return self._general_answer(state)
 
     # ---------- 多智能体节点（Supervisor + 专业 Agent + Reviewer） ----------
     def _rule_next(self, question: str, visited: list[str]) -> str:
@@ -389,45 +465,64 @@ class AgentEngine:
                 "need_human": False, "agent_trace": trace, "visited": visited}
 
     def _reviewer(self, state: AgentState) -> dict:
-        """答案校验：无答案或既无知识来源又无工具证据时，不把可能编造的内容交给用户，降级转人工。"""
+        """答案校验：无答案或既无知识来源又无工具证据时，不把可能编造的内容交给用户；
+        改为输出标注清楚的通用排查建议并转人工（不再只回一句「未找到」），同时记录知识缺口。"""
         answer = (state.get("answer") or "").strip()
+        kind = state.get("answer_kind") or "kb"
         sources = state.get("sources") or []
         evidence = state.get("tool_evidence") or []
         need_human = bool(state.get("need_human"))
-        if not answer or (not sources and not evidence):
-            answer, need_human = FALLBACK_ANSWER, True
+        degraded = False
+        refusal = kind != "general" and any(m in answer for m in REFUSAL_MARKERS)
+        if not answer or refusal or (kind != "general" and not sources and not evidence):
+            general = self._general_answer(state)
+            answer, need_human, degraded = general["answer"], True, True
+            if general.get("sources"):
+                sources = general["sources"]
+            kind = "general"
+        elif kind == "general":
+            # 通用建议本身不是知识库结论，必须提示转人工并记录缺口
+            need_human = True
         trace = list(state.get("agent_trace") or [])
         trace.append({"agent": "reviewer", "label": AGENT_LABELS["reviewer"],
-                      "detail": "无依据，降级转人工" if need_human else "校验通过"})
-        return {"answer": answer, "need_human": need_human, "agent_trace": trace}
+                      "detail": "无知识库依据，已降级为通用建议并转人工" if degraded else
+                                ("通用建议，建议转人工" if need_human else "校验通过")})
+        return {"answer": answer, "need_human": need_human, "sources": sources, "answer_kind": kind, "agent_trace": trace}
 
     # ---------- 工单 AI 面板（非图节点，直接调 LLM） ----------
     def suggest(self, title: str, description: str, category: str,
                 kb_hits: list[dict], similar: list[dict]) -> dict:
         if self.s.use_mock:
             steps = ["检查 VPN 客户端版本与配置", "确认账号状态与权限", "重连并验证网络"]
-            return {"suggestion": "（Mock）建议按知识库步骤排查网络与账号配置", "steps": steps}
+            return {"suggestion": "（Mock）建议按知识库步骤排查网络与账号配置", "steps": steps, "general": False}
         kb_block = "\n".join(
             f"- {h.get('doc_name')}#{h.get('chunk_index')}: {h.get('content', '')[:200]}" for h in kb_hits
         ) or "（无）"
         sim_block = "\n".join(
             f"- #{s.get('ticket_id')} {s.get('title', '')}: {s.get('content', '')[:160]}" for s in similar
         ) or "（无）"
+        general = not kb_hits and not similar
         prompt = (
             f"【工单信息】\n标题：{title}\n分类：{category or '未分类'}\n描述：{description}\n\n"
             f"【知识库片段】\n{kb_block}\n\n【相似历史工单】\n{sim_block}"
         )
-        resp = self.llm.invoke([SystemMessage(content=SUGGESTION_PROMPT), HumanMessage(content=prompt)])
-        text = resp.content if isinstance(resp.content, str) else str(resp.content)
+        try:
+            resp = self.llm.invoke([SystemMessage(content=SUGGESTION_PROMPT), HumanMessage(content=prompt)])
+            text = resp.content if isinstance(resp.content, str) else str(resp.content)
+        except Exception:
+            # 模型异常时不让用户点了按钮没反应：返回通用建议模板
+            return {**FALLBACK_SUGGESTION, "general": True}
         try:
             cleaned = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
             data = json.loads(cleaned)
-            return {
-                "suggestion": str(data.get("suggestion", "")),
-                "steps": [str(s) for s in (data.get("steps") or [])],
-            }
+            suggestion = str(data.get("suggestion", "")).strip()
+            steps = [str(s) for s in (data.get("steps") or [])]
+            if not suggestion and not steps:
+                return {**FALLBACK_SUGGESTION, "general": True}
+            return {"suggestion": suggestion or FALLBACK_SUGGESTION["suggestion"], "steps": steps, "general": general}
         except Exception:
-            return {"suggestion": text.strip(), "steps": []}
+            return {"suggestion": text.strip() or FALLBACK_SUGGESTION["suggestion"],
+                    "steps": [] if text.strip() else FALLBACK_SUGGESTION["steps"], "general": general}
 
     def reply_draft(self, title: str, description: str, category: str, conversation: str) -> str:
         if self.s.use_mock:
@@ -437,15 +532,25 @@ class AgentEngine:
             + (f"【最近对话】\n{conversation}\n" if conversation else "")
             + "请生成回复草稿。"
         )
-        resp = self.llm.invoke([SystemMessage(content=REPLY_DRAFT_PROMPT), HumanMessage(content=prompt)])
-        return (resp.content if isinstance(resp.content, str) else str(resp.content)).strip()
+        try:
+            resp = self.llm.invoke([SystemMessage(content=REPLY_DRAFT_PROMPT), HumanMessage(content=prompt)])
+            draft = (resp.content if isinstance(resp.content, str) else str(resp.content)).strip()
+        except Exception:
+            draft = ""
+        # 模型异常/空结果时给可直接发送的兜底话术，避免前端「回复草稿」空白
+        return draft or "您好，我们已收到您反馈的问题，正在按标准流程排查，稍后会同步处理进展，感谢您的耐心等待。"
 
     def summarize(self, title: str, description: str) -> str:
         if self.s.use_mock:
             return f"1. {title}\n2. {description[:60]}\n3. 待工程师处理"
         prompt = f"标题：{title}\n描述：{description}"
-        resp = self.llm.invoke([SystemMessage(content=SUMMARY_PROMPT), HumanMessage(content=prompt)])
-        return (resp.content if isinstance(resp.content, str) else str(resp.content)).strip()
+        try:
+            resp = self.llm.invoke([SystemMessage(content=SUMMARY_PROMPT), HumanMessage(content=prompt)])
+            summary = (resp.content if isinstance(resp.content, str) else str(resp.content)).strip()
+        except Exception:
+            summary = ""
+        # 模型异常/空结果时退化为规则摘要，保证「生成摘要」按钮不空白
+        return summary or f"1. {title}\n2. {(description or '')[:60]}\n3. 待工程师处理"
 
     # ---------- 图 ----------
     def _after_agent(self, state: AgentState) -> str:

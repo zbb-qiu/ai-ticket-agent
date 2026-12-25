@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from .bm25 import Bm25Index
 from .config import load_settings
 from .embedding import Embedder
-from .graph import AgentEngine
+from .graph import AI_UNAVAILABLE_ANSWER, AgentEngine
 from .ingest import chunk_text
 from .tools import BackendTools
 from .vectorstore import VectorStore
@@ -186,11 +186,16 @@ async def chat(req: ChatRequest):
             sources = result.get("sources") or []
             answer = result.get("answer") or ""
             need_human = bool(result.get("need_human"))
+            # Mock 模式也回放调度轨迹，离线演示同样能看到「任务调度 → 诊断排查 → 答案校验」
+            for item in result.get("agent_trace") or []:
+                yield _sse("agent", {"agent": item.get("agent"), "label": item.get("label"),
+                                     "detail": item.get("detail", "")})
             yield _sse("sources", {"sources": sources})
             for i in range(0, len(answer), 12):
                 yield _sse("token", {"text": answer[i:i + 12]})
                 await asyncio.sleep(0)
-            yield _sse("done", {"answer": answer, "sources": sources, "need_human": need_human, "mock": True})
+            yield _sse("done", {"answer": answer, "sources": sources, "need_human": need_human,
+                                "answer_kind": result.get("answer_kind", ""), "mock": True})
             return
 
         sources: list[dict] = []
@@ -199,6 +204,9 @@ async def chat(req: ChatRequest):
         need_human = False
         gap_score = 0.0
         trace_sent = 0
+        failed = False
+        # 立即给前端一个状态标签，避免首轮路由/模型调用期间界面只有「正在思考」没有反馈
+        yield _sse("agent", {"agent": "router", "label": "理解问题", "detail": "正在分析意图"})
         try:
             # messages 模式流式输出 LLM token；updates 模式拿检索来源、Agent 轨迹与最终状态
             async for mode, payload in engine.graph.astream(inputs, stream_mode=["messages", "updates"]):
@@ -231,19 +239,27 @@ async def chat(req: ChatRequest):
                         if node in ("answer", "agent", "fallback", "reviewer", "kb_agent", "ticket_agent", "diagnostic_agent") \
                                 and update.get("answer"):
                             final_answer = update["answer"]
-        except Exception as e:  # 模型/网络异常也要给前端一个明确的结束事件
+        except Exception as e:  # 模型/网络异常也要给用户一个可读兜底与转人工入口，而不是空白
+            failed = True
             yield _sse("error", {"message": f"AI 服务异常: {e}"})
-            yield _sse("done", {"answer": "", "sources": sources, "need_human": False, "error": True})
-            return
+            final_answer = AI_UNAVAILABLE_ANSWER
+            need_human = True
 
-        if not tokens and final_answer:
+        if failed:
+            # 若已流式输出部分内容，在末尾补发兜底文案，保证前端最终有完整答案可展示与落库
+            tail = ("\n\n" if tokens else "") + final_answer
+            for i in range(0, len(tail), 12):
+                yield _sse("token", {"text": tail[i:i + 12]})
+                await asyncio.sleep(0)
+            tokens.append(tail)
+        elif not tokens and final_answer:
             # 模型未产生流式增量（或走了多智能体聚合路径）时，按片段补发，保证前端渲染逻辑一致
             for i in range(0, len(final_answer), 12):
                 yield _sse("token", {"text": final_answer[i:i + 12]})
                 await asyncio.sleep(0)
         answer = "".join(tokens) or final_answer
-        if need_human:
-            # 知识缺口上报：记录未命中问题，供后台聚类补文档（失败不影响回答返回）
+        if need_human and not failed:
+            # 知识缺口上报：记录未命中问题，供后台聚类补文档（失败不影响回答返回）；服务异常不算知识缺口
             try:
                 await asyncio.to_thread(tools.record_kb_gap, question, gap_score, req.user_token or None)
             except Exception as e:  # noqa: BLE001

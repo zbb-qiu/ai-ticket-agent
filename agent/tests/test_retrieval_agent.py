@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import Settings  # noqa: E402
-from app.graph import FALLBACK_ANSWER, MAX_AGENT_ROUNDS, AgentEngine  # noqa: E402
+from app.graph import MAX_AGENT_ROUNDS, AgentEngine  # noqa: E402
 from app.retrieval import is_complex, merge_hits, rerank, rule_expand  # noqa: E402
 
 
@@ -102,13 +102,51 @@ def test_diagnostic_question_routes_through_supervisor_and_reviewer():
     assert out["sources"]
 
 
-def test_reviewer_degrades_to_human_when_no_evidence():
+def test_reviewer_degrades_to_general_advice_and_human_when_no_evidence():
     store = FakeStore(kb_hits=[], ticket_hits=[])
     engine = AgentEngine(_settings(), store, FakeTools())
     out = engine.graph.invoke({"mode": "chat", "question": "VPN 连不上怎么排查？", "messages": [], "tool_rounds": 0})
     assert out["need_human"] is True
-    assert out["answer"] == FALLBACK_ANSWER
+    assert out["answer_kind"] == "general"
+    # 体验兜底：不是只回一句「未找到」，而是给通用排查思路 + 转人工提示
+    assert "通用排查" in out["answer"] and "转人工" in out["answer"]
     assert out["agent_trace"][-1]["agent"] == "reviewer"
+
+
+def test_simple_path_no_hit_gives_actionable_advice_not_bare_refusal():
+    store = FakeStore(kb_hits=[], ticket_hits=[])
+    engine = AgentEngine(_settings(), store, FakeTools())
+    out = engine.graph.invoke({"mode": "chat", "question": "打印机没纸了", "messages": [], "tool_rounds": 0})
+    assert out.get("multi") is False
+    assert out["need_human"] is True
+    assert out["answer_kind"] == "general"
+    assert "通用排查" in out["answer"]
+    assert "1." in out["answer"]  # 至少给出可执行步骤
+
+
+def test_reviewer_turns_bare_refusal_into_general_advice():
+    # 模型拿到片段但仍输出「未找到」式拒答时，reviewer 统一降级为通用建议并转人工，避免用户只看到一句拒答
+    store = FakeStore(kb_hits=[_hit()])
+    engine = AgentEngine(_settings(), store, FakeTools())
+    out = engine._reviewer({
+        "question": "VPN 连不上怎么排查？",
+        "answer": "知识库中未找到相关内容，建议转人工处理。",
+        "answer_kind": "kb",
+        "sources": [{"doc_name": "vpn.md", "chunk_index": 0, "score": 0.6, "snippet": "..."}],
+        "agent_trace": [],
+    })
+    assert out["answer_kind"] == "general"
+    assert out["need_human"] is True
+    assert "通用排查" in out["answer"] and "未找到相关内容" not in out["answer"]
+
+
+def test_relaxed_search_returns_best_effort_fragment_when_strict_threshold_misses():
+    # 弱相关兜底：严格阈值可能为 0，但放宽后仍应给出最相近片段（由调用方标注为弱相关）
+    noise = _hit("printer.md", 0, "打印机更换硒鼓与卡纸处理步骤", rrf=0.5)
+    store = FakeStore(kb_hits=[noise])
+    engine = AgentEngine(_settings(), store, FakeTools())
+    hits = engine._search_kb_relaxed("打印机卡纸了", top_k=2)
+    assert hits and hits[0]["doc_name"] == "printer.md"
 
 
 def test_supervisor_does_not_repeat_agents_and_respects_round_limit():

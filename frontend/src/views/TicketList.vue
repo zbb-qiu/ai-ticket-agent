@@ -345,9 +345,11 @@ async function onGrab(row: any) {
   grabbingId.value = row.id
   try {
     await ticketApi.grab(row.id)
-    message.success('抢单成功，工单已进入你的处理中')
+    // 抢单走 MQ 异步落库，立即刷新可能仍是待处理状态，故稍后再拉一次列表
+    message.success('抢单成功，落库处理中…')
     previewOpen.value = false
     await load()
+    setTimeout(() => load(), 800)
   } finally {
     grabbingId.value = null
   }

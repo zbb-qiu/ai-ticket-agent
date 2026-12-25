@@ -118,7 +118,7 @@
       <div class="ai-input">
         <!-- 未命中兜底：不硬答，给出转人工建单入口（问题已记录到知识缺口，便于后台补文档） -->
         <div v-if="humanQuestion" class="need-human-tip">
-          <span>知识库中未找到可靠依据，该问题已记录，建议转人工处理。</span>
+          <span>{{ humanTip }}</span>
           <a-space :size="8">
             <a-button size="small" type="primary" @click="createOpen = true">转人工建单</a-button>
             <a-button size="small" @click="humanQuestion = ''">忽略</a-button>
@@ -184,8 +184,10 @@ let abortCtrl: AbortController | null = null
 
 // 流式输出中的临时 assistant 消息（落库后由接口数据替换）
 const live = ref<{ content: string; sources: any[]; loading: boolean; trace: string[]; needHuman: boolean } | null>(null)
-// 转人工建单：未命中时记录问题，弹窗预填标题与描述
+// 转人工建单：未命中或服务异常时记录问题，弹窗预填标题与描述
 const humanQuestion = ref('')
+const DEFAULT_HUMAN_TIP = '知识库中未找到可靠依据，该问题已记录，建议转人工处理。'
+const humanTip = ref(DEFAULT_HUMAN_TIP)
 const createOpen = ref(false)
 const humanPreset = computed(() => ({
   title: humanQuestion.value ? humanQuestion.value.slice(0, 40) : '',
@@ -200,8 +202,8 @@ function onTicketCreated() {
 const activeSession = computed(() => sessions.value.find((s) => s.id === activeId.value) || null)
 
 const displayMessages = computed(() => {
-  const list = messages.value.map((m) => ({
-    key: `m-${m.id}`,
+  const list = messages.value.map((m, idx) => ({
+    key: m.id ? `m-${m.id}` : `local-${idx}`,
     id: m.id,
     role: m.role,
     content: m.content,
@@ -417,6 +419,7 @@ async function send(text?: string) {
           if (j.need_human) {
             live.value.needHuman = true
             humanQuestion.value = question
+            humanTip.value = DEFAULT_HUMAN_TIP
           }
         } catch (e) {
           // 忽略
@@ -451,6 +454,25 @@ async function send(text?: string) {
       } catch (err) {
         messages.value = []
       }
+    }
+    if (e?.name !== 'AbortError') {
+      // 体验兜底：服务异常时也要保留「问题 + 可读回复 + 转人工入口」，不能只剩一条报错提示
+      const list = messages.value
+      const last = list[list.length - 1]
+      if (!last || last.role !== 'user') {
+        list.push({ id: null, role: 'user', content: question, sources: [], feedback: 0 })
+      }
+      list.push({
+        id: null,
+        role: 'assistant',
+        content: 'AI 服务暂时不可用，请稍后重试；如急需处理，可点击下方「转人工建单」提交工单。',
+        sources: [],
+        feedback: 0,
+      })
+      messages.value = list
+      humanQuestion.value = question
+      humanTip.value = 'AI 服务暂时不可用，问题暂未记录为知识缺口，建议稍后重试或转人工提交工单。'
+      scrollToBottom()
     }
   } finally {
     sending.value = false

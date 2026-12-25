@@ -50,7 +50,8 @@
 | 能力 | 说明 |
 |---|---|
 | 多智能体协同 | LangGraph 双路径：简单问题保持单 Agent + 工具调用；诊断/方案类或长问题进入 Supervisor（结构化 JSON 路由，最多 4 轮、已访问 Agent 不重复），调度 `kb_agent`（知识库）/`ticket_agent`（工单/用户工具）/`diagnostic_agent`（知识库 + 相似工单排查），最后经 `reviewer` 校验：无答案或既无知识来源又无工具证据时强制降级转人工；SSE 新增 `agent` 事件展示调度轨迹 |
-| 检索增强与拒答 | 查询改写（LLM 多路改写，失败回退规则改写）→ 多路召回 RRF 融合 → 轻量重排（0.6 词项覆盖率 + 0.4 归一化排名）→ 相关度阈值（`RAG_MIN_SCORE`，默认 0.3）过滤噪声；无命中不调用大模型，直接返回兜底话术 |
+| 检索增强与拒答 | 查询改写（LLM 多路改写，失败回退规则改写）→ 多路召回 RRF 融合 → 轻量重排（0.6 词项覆盖率 + 0.4 归一化排名）→ 相关度阈值（`RAG_MIN_SCORE`，默认 0.3）过滤噪声；严格阈值无命中时先取弱相关片段并明确标注「供参考」，仍无依据则走体验兜底 |
+| 体验兜底（不冷拒答） | ① 无命中不直接拒答：先弱相关兜底（前缀标注），再给标注清楚的通用排查思路（3~4 条可执行步骤）+ 相似历史工单 + `need_human=true` 转人工入口；② 模型拿到片段仍输出「未找到」式拒答时由 `reviewer` 统一降级为通用建议；③ AI 异常返回可读提示而非空白；④ `/chat` 首条即推送 `agent` 路由事件，Mock 模式也回放调度轨迹；⑤ 工单 AI 面板各按钮空结果有明确提示，抢单提示改为「落库处理中」并延迟刷新 |
 | 知识缺口闭环 | 未命中/低置信度问题由 Agent 上报 `kb_gap` 表；`GET /api/kb/gaps` 后台列表（`kb:review`）、`POST /api/kb/gaps/{id}/resolved` 标记已处理；前端 AI 助手在兜底时给出「转人工建单」入口（预填问题），知识库页展示知识缺口 |
 | 工具用户态鉴权 | Agent 调后端工具透传当前登录用户 JWT（`user_token`），后端 `/api/tools/**` 按用户角色与数据范围校验（员工只能查自己可见工单/本人信息，越权 40300）；无用户 JWT 时才回退 `X-Internal-Token` 系统态，避免 Agent 持万能 token 越权 |
 | 工单回流审核 | 工单提交解决（1→2）后事务提交自动生成待审核知识草稿（`source_type=TICKET`、`review_status=0`，幂等去重）；审核通过（`kb:review`）才写入向量库进入知识问答，未审核经验不污染知识库 |
@@ -200,10 +201,10 @@ cd frontend && npm install && npm run dev
 7. **知识审核**：`supervisor` 进入知识库 → 待审核草稿 → 通过（写入向量库后发布）或驳回。
 8. **变更 + 审批**：`engineer` 提交普通变更（选择 2 级审批模板）→ `supervisor` 在审批中心审批 → 通过后变更自动变为「已批准」→ 实施中 → 完成。
 9. **CMDB 影响分析**：`admin` 维护配置项与关系（成环被拦截）→ 对核心应用做影响分析，查看下游节点、未关闭工单与在途变更。
-10. **AI 助手与知识闭环**：启动后先执行 `python scripts/seed_kb.py` 一键导入 6 篇种子 SOP（全新部署知识库为空，否则 AI 会按设计拒答）；`employee` 进入 AI 助手提问「VPN 连不上怎么排查？」查看调度轨迹与引用来源；再问一个知识库没有的问题 → 触发兜底与「转人工建单」；`supervisor` 在知识库页「知识缺口」看到该问题，补文档后标记已处理；最后执行 `python scripts/eval_qa.py` 跑 48 题检索评测看指标。
-10. **告警接入**：`curl -X POST http://localhost:8088/api/webhooks/alerts -H "X-Webhook-Token: dev-webhook-token-change-me" -H "Content-Type: application/json" -d '{"alerts":[{"status":"firing","labels":{"alertname":"DiskFull","instance":"db-01"},"annotations":{"summary":"磁盘使用率 95%"}}]}'` → 自动建告警工单；重复告警追加评论而非重复建单。
-11. **值班与排班**：`supervisor` 在「值班与技能」维护排班与工程师技能标签。
-12. **统计与导出**：统计看板查看满意度分布（CSAT）→ 导出工单 CSV。
+10. **AI 助手与知识闭环**：启动后先执行 `python scripts/seed_kb.py` 一键导入 6 篇种子 SOP（全新部署知识库为空时 AI 会给出通用排查建议并转人工）；`employee` 进入 AI 助手提问「VPN 连不上怎么排查？」查看调度轨迹与引用来源；再问一个知识库没有的问题 → 触发通用建议兜底与「转人工建单」；`supervisor` 在知识库页「知识缺口」看到该问题，补文档后标记已处理；最后执行 `python scripts/eval_qa.py` 跑 48 题检索评测看指标。
+11. **告警接入**：`curl -X POST http://localhost:8088/api/webhooks/alerts -H "X-Webhook-Token: dev-webhook-token-change-me" -H "Content-Type: application/json" -d '{"alerts":[{"status":"firing","labels":{"alertname":"DiskFull","instance":"db-01"},"annotations":{"summary":"磁盘使用率 95%"}}]}'` → 自动建告警工单；重复告警追加评论而非重复建单。
+12. **值班与排班**：`supervisor` 在「值班与技能」维护排班与工程师技能标签。
+13. **统计与导出**：统计看板查看满意度分布（CSAT）→ 导出工单 CSV。
 
 ---
 
@@ -256,7 +257,7 @@ Redis 分布式锁（Redisson）预占 → 写 `grab:pending` → RocketMQ 异�
 | 项 | 命令 | 结果 |
 |---|---|---|
 | 后端单测（权限矩阵 / 全流程 / 生命周期与 SLA / 工具鉴权 / **V3BusinessFlowTest 11 例**） | `cd backend && mvn test` | 5 个测试类 15 例全部通过（`Stage1FlowTest` / `PermissionMatrixTest` / `TicketLifecycleTest` / `ToolAuthTest` / `V3BusinessFlowTest`） |
-| Agent 离线单测（切分 / 分词 / BM25 / 检索增强 / 多智能体调度 / 工具透传 / 评测集完整性与指标口径） | `cd agent && pytest -q tests` | 19 passed |
+| Agent 离线单测（切分 / 分词 / BM25 / 检索增强 / 多智能体调度 / 工具透传 / 评测集完整性与指标口径 / 体验兜底） | `cd agent && pytest -q tests` | 22 passed |
 | AI 检索评测（需真实环境 + 已导入种子知识） | `python scripts/eval_qa.py` | 输出指标并生成 `docs/AI评测报告.md`（本机未启动容器，报告待真实环境生成） |
 | 前端生产构建 | `cd frontend && npm run build` | 通过 |
 | v2 全链路验收（57 项） | `python scripts/verify_v2.py` | 57 PASS / 0 FAIL |

@@ -440,7 +440,7 @@ flowchart TD
     TK --> SUP
     DG --> SUP
     RV -->|有答案且有来源/工具证据| OUT[流式输出 + 引用来源]
-    RV -->|无答案或无任何依据| FB[兜底话术 + need_human=true<br/>记录 kb_gap + 转人工建单入口]
+    RV -->|无答案/无依据/仅输出拒答| FB[通用排查建议 + 相似历史工单<br/>need_human=true + 记录 kb_gap + 转人工建单入口]
 ```
 
 - **共享 State**：`AgentState` 增加 `user_token / multi / next_agent / agent_trace / visited / tool_evidence / need_human / rounds / gap_score`；
@@ -455,14 +455,17 @@ flowchart TD
      → 每路 store.search（Qdrant dense+sparse RRF）
      → merge_hits（按 doc_name#chunk_index 去重 + RRF 融合）
      → rerank（0.6 * 词项覆盖率 + 0.4 * 归一化融合排名）
-     → score >= RAG_MIN_SCORE 才进入生成；否则不调大模型
-     → 兜底：answer = "知识库中未找到相关内容，建议转人工处理。"，need_human=true
-     → /chat 流结束后异步上报 /api/tools/kb-gap（失败仅告警，不影响回答）
+     → score >= RAG_MIN_SCORE 进入生成
+     → 严格阈值无命中：_search_kb_relaxed 取 1~2 个最相近片段，标注「弱相关资料，供参考」，need_human=true
+     → 仍无任何依据：_general_answer 输出通用排查思路（3~4 条步骤）+ 相似历史工单，answer_kind=general
+     → reviewer 若发现模型仍输出「未找到」式拒答，同样降级为通用建议并转人工
+     → /chat 流结束后异步上报 /api/tools/kb-gap（失败或 AI 异常时不报，避免脏数据）
 ```
 
 - `kb_gap(id, question, score, user_id, resolved, create_time)`：后台 `GET /api/kb/gaps`（`kb:review`）查看待补充问题，`POST /api/kb/gaps/{id}/resolved`（`kb:manage`）标记已处理；
 - 前端 AI 助手收到 `done.need_human=true` 时展示「转人工建单」入口，打开建单弹窗并预填问题；
-- 设计取舍：没有在线 Cross-Encoder 与评测集，重排采用可解释的轻量启发式；拒答阈值宁可保守（转人工）也不让模型硬答。
+- 体验兜底：不冷冰冰拒答，也不把无依据内容伪装成知识库结论——弱相关明确标注、无依据给通用排查思路并提示转人工；AI 异常返回可读提示而非空白，首条 SSE 即推 `agent` 路由事件让用户知道系统在工作；
+- 设计取舍：没有在线 Cross-Encoder，重排采用可解释的轻量启发式；拒答阈值宁可保守（转人工）也不让模型硬答；检索评测集已覆盖 48 题，生成层质量尚未做 LLM 裁判评测。
 
 ### 10.3 工具用户态透传鉴权
 

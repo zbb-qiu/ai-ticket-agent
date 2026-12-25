@@ -100,6 +100,19 @@ class TicketSummaryRequest(BaseModel):
     description: str = ""
 
 
+class EvalItem(BaseModel):
+    id: str | None = None
+    question: str
+    expected_doc: str | None = None
+    answerable: bool = True
+
+
+class EvalRequest(BaseModel):
+    items: list[EvalItem]
+    top_k: int = 4
+    rewrite: bool = False  # 默认关闭查询改写，保证评测可复现；开启后走完整线上检索链路
+
+
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -353,3 +366,35 @@ async def ticket_reply_draft(req: TicketDraftRequest):
 async def ticket_summary(req: TicketSummaryRequest):
     summary = await asyncio.to_thread(engine.summarize, req.title, req.description)
     return {"summary": summary, "mock": settings.use_mock}
+
+
+# ---------------- 评测（检索质量回归） ----------------
+
+@app.post("/eval/retrieval")
+async def eval_retrieval(req: EvalRequest):
+    """批量跑检索评测集：复用线上 _search_kb（多路召回→RRF→重排→阈值），返回每题命中片段供脚本算指标。"""
+    items = req.items[:200]
+    top_k = max(1, min(req.top_k, 20))
+
+    async def run_one(item: EvalItem):
+        hits = await asyncio.to_thread(engine._search_kb, item.question, top_k, req.rewrite)
+        return {
+            "id": item.id,
+            "question": item.question,
+            "expected_doc": item.expected_doc,
+            "answerable": item.answerable,
+            "hits": [
+                {"doc_name": h.get("doc_name"), "chunk_index": h.get("chunk_index"), "score": h.get("score")}
+                for h in hits
+            ],
+        }
+
+    results = await asyncio.gather(*(run_one(i) for i in items))
+    return {
+        "count": len(results),
+        "top_k": top_k,
+        "rewrite": req.rewrite,
+        "mock_llm": settings.use_mock,
+        "mock_embedding": settings.use_mock_embedding,
+        "results": results,
+    }

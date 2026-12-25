@@ -54,6 +54,8 @@
 | 知识缺口闭环 | 未命中/低置信度问题由 Agent 上报 `kb_gap` 表；`GET /api/kb/gaps` 后台列表（`kb:review`）、`POST /api/kb/gaps/{id}/resolved` 标记已处理；前端 AI 助手在兜底时给出「转人工建单」入口（预填问题），知识库页展示知识缺口 |
 | 工具用户态鉴权 | Agent 调后端工具透传当前登录用户 JWT（`user_token`），后端 `/api/tools/**` 按用户角色与数据范围校验（员工只能查自己可见工单/本人信息，越权 40300）；无用户 JWT 时才回退 `X-Internal-Token` 系统态，避免 Agent 持万能 token 越权 |
 | 工单回流审核 | 工单提交解决（1→2）后事务提交自动生成待审核知识草稿（`source_type=TICKET`、`review_status=0`，幂等去重）；审核通过（`kb:review`）才写入向量库进入知识问答，未审核经验不污染知识库 |
+| 种子知识库 | `deploy/seed_kb/` 内置 6 篇 IT 运维 SOP（VPN/邮箱/账号/打印机/数据库/软件），`scripts/seed_kb.py` 一键幂等导入，解决全新部署知识库为空、AI 只会拒答的问题 |
+| 检索评测集 | `agent/eval/qa_set.json` 48 题（36 positive + 12 negative，覆盖 6 篇 SOP）；Agent 提供 `POST /eval/retrieval` 复用线上检索链路，`scripts/eval_qa.py` 输出召回率@k / Top1 / MRR / 拒答准确率 / 综合准确率并生成 `docs/AI评测报告.md` |
 
 ---
 
@@ -198,7 +200,7 @@ cd frontend && npm install && npm run dev
 7. **知识审核**：`supervisor` 进入知识库 → 待审核草稿 → 通过（写入向量库后发布）或驳回。
 8. **变更 + 审批**：`engineer` 提交普通变更（选择 2 级审批模板）→ `supervisor` 在审批中心审批 → 通过后变更自动变为「已批准」→ 实施中 → 完成。
 9. **CMDB 影响分析**：`admin` 维护配置项与关系（成环被拦截）→ 对核心应用做影响分析，查看下游节点、未关闭工单与在途变更。
-10. **AI 助手与知识闭环**：全新部署知识库为空，先在知识库上传 1~2 篇 SOP（如 VPN 排查手册，否则 AI 会按设计拒答）；`employee` 进入 AI 助手提问「VPN 连不上怎么排查？」查看调度轨迹与引用来源；再问一个知识库没有的问题 → 触发兜底与「转人工建单」；`supervisor` 在知识库页「知识缺口」看到该问题，补文档后标记已处理。
+10. **AI 助手与知识闭环**：启动后先执行 `python scripts/seed_kb.py` 一键导入 6 篇种子 SOP（全新部署知识库为空，否则 AI 会按设计拒答）；`employee` 进入 AI 助手提问「VPN 连不上怎么排查？」查看调度轨迹与引用来源；再问一个知识库没有的问题 → 触发兜底与「转人工建单」；`supervisor` 在知识库页「知识缺口」看到该问题，补文档后标记已处理；最后执行 `python scripts/eval_qa.py` 跑 48 题检索评测看指标。
 10. **告警接入**：`curl -X POST http://localhost:8088/api/webhooks/alerts -H "X-Webhook-Token: dev-webhook-token-change-me" -H "Content-Type: application/json" -d '{"alerts":[{"status":"firing","labels":{"alertname":"DiskFull","instance":"db-01"},"annotations":{"summary":"磁盘使用率 95%"}}]}'` → 自动建告警工单；重复告警追加评论而非重复建单。
 11. **值班与排班**：`supervisor` 在「值班与技能」维护排班与工程师技能标签。
 12. **统计与导出**：统计看板查看满意度分布（CSAT）→ 导出工单 CSV。
@@ -254,7 +256,8 @@ Redis 分布式锁（Redisson）预占 → 写 `grab:pending` → RocketMQ 异�
 | 项 | 命令 | 结果 |
 |---|---|---|
 | 后端单测（权限矩阵 / 全流程 / 生命周期与 SLA / 工具鉴权 / **V3BusinessFlowTest 11 例**） | `cd backend && mvn test` | 5 个测试类 15 例全部通过（`Stage1FlowTest` / `PermissionMatrixTest` / `TicketLifecycleTest` / `ToolAuthTest` / `V3BusinessFlowTest`） |
-| Agent 离线单测（切分 / 分词 / BM25 / 检索增强 / 多智能体调度 / 工具透传） | `cd agent && pytest -q tests` | 16 passed |
+| Agent 离线单测（切分 / 分词 / BM25 / 检索增强 / 多智能体调度 / 工具透传 / 评测集完整性与指标口径） | `cd agent && pytest -q tests` | 19 passed |
+| AI 检索评测（需真实环境 + 已导入种子知识） | `python scripts/eval_qa.py` | 输出指标并生成 `docs/AI评测报告.md`（本机未启动容器，报告待真实环境生成） |
 | 前端生产构建 | `cd frontend && npm run build` | 通过 |
 | v2 全链路验收（57 项） | `python scripts/verify_v2.py` | 57 PASS / 0 FAIL |
 | **v3 全链路验收（82 项）** | `python scripts/verify_v3.py` | **82 PASS / 0 FAIL** |
@@ -347,6 +350,7 @@ v3.0 / v3.1 新页面：
 - **Webhook 鉴权**：推荐 HMAC-SHA256 签名模式（`WEBHOOK_SECRET`），无签名头时回退共享 Token（`WEBHOOK_TOKEN`）；默认值为开发用占位串，部署时务必覆盖；未实现 IP 白名单与失败重试队列。`WEBHOOK_AUTO_CLOSE` 默认 `true`（resolved 自动关单），设为 `false` 时仅追加恢复评论。
 - **旧数据卷升级**：v1/v2/v3 存量库需手动执行 `deploy/migration_v3.sql`、`deploy/migration_v4.sql`、`deploy/migration_v5.sql`、`deploy/migration_v6.sql`（幂等），否则缺少 v3 表/新列、审批超时、目录审批与知识缺口表。
 - **AI 检索与多智能体**：`RAG_MIN_SCORE`（默认 0.3）控制重排相关度阈值，调高更保守（更容易转人工），调低更宽松；Mock 模式关闭阈值过滤便于离线演示。多智能体仅在诊断/方案类或长问题触发，简单问答仍走单 Agent 以控制成本；工具调用透传用户 JWT，无用户身份时回退内部 token（仅系统调用）。
+- **AI 评测范围**：`scripts/eval_qa.py` 评的是检索层（召回率@k / Top1 / MRR / 拒答准确率），不评生成答案的事实一致性；报告需在真实 Embedding + Qdrant 环境运行生成，Mock 模式只验证链路可用。
 - **单机演示环境**：RocketMQ 单 Master、MySQL 单实例、后端单实例；生产化需补集群、限流降级、密钥托管与 HTTPS。
 - **CSAT 聚合在应用层**：为兼容 H2 测试库，满意度分组统计在 Java 侧聚合，数据量增大后应下推 SQL。
 - **SSE 连接断开日志**：浏览器关闭页面时后端可能打印 `AsyncRequestNotUsableException` 等连接关闭噪音，不影响业务。

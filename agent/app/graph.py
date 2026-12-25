@@ -177,11 +177,17 @@ class AgentEngine:
         multi = bool(state.get("force_multi")) or is_complex(question)
         return {"intent": intent, "multi": multi}
 
-    def _search_kb(self, question: str, top_k: int | None = None) -> list[dict]:
-        """知识库检索：查询改写（多路召回）→ RRF 融合 → 轻量重排 → 阈值过滤。"""
+    def _search_kb(self, question: str, top_k: int | None = None, use_rewrite: bool = True) -> list[dict]:
+        """知识库检索：查询改写（多路召回）→ RRF 融合 → 轻量重排 → 阈值过滤。
+
+        use_rewrite=False 供评测使用：跳过查询改写，避免评测指标受大模型随机性影响。
+        """
         top_k = top_k or self.s.rag_top_k
-        llm = None if self.s.use_mock else self.llm
-        queries = expand_queries(llm, question)
+        if use_rewrite:
+            llm = None if self.s.use_mock else self.llm
+            queries = expand_queries(llm, question)
+        else:
+            queries = [question]
         hit_lists = [self.store.search(q, top_k * 2, "kb") for q in queries]
         merged = merge_hits(hit_lists, top_k * 3)
         # Mock 模式用哈希向量，无真实语义，不启用阈值过滤以免离线演示全部拒答

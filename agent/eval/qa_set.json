@@ -1,0 +1,60 @@
+{
+  "description": "AI 知识库检索评测集：positive 题期望命中指定种子文档，negative 题期望拒答（无命中/低于阈值）。与 deploy/seed_kb 下 6 篇 SOP 配套。",
+  "version": "1.0",
+  "items": [
+    {"id": "vpn-01", "category": "网络/VPN", "question": "VPN 报错 691 是什么原因，怎么处理？", "expected_doc": "vpn-troubleshooting.md", "answerable": true},
+    {"id": "vpn-02", "category": "网络/VPN", "question": "VPN 提示错误 789 隧道建立失败怎么办？", "expected_doc": "vpn-troubleshooting.md", "answerable": true},
+    {"id": "vpn-03", "category": "网络/VPN", "question": "VPN 连接成功但打不开内网 OA 系统怎么排查？", "expected_doc": "vpn-troubleshooting.md", "answerable": true},
+    {"id": "vpn-04", "category": "网络/VPN", "question": "VPN 提示证书已过期如何处理？", "expected_doc": "vpn-troubleshooting.md", "answerable": true},
+    {"id": "vpn-05", "category": "网络/VPN", "question": "备用 VPN 网关地址是什么？", "expected_doc": "vpn-troubleshooting.md", "answerable": true},
+    {"id": "vpn-06", "category": "网络/VPN", "question": "VPN 客户端版本要求多少，在哪里下载最新版？", "expected_doc": "vpn-troubleshooting.md", "answerable": true},
+
+    {"id": "mail-01", "category": "邮箱/OA", "question": "Outlook 登录邮箱应该填什么密码？客户端授权码怎么生成？", "expected_doc": "email-troubleshooting.md", "answerable": true},
+    {"id": "mail-02", "category": "邮箱/OA", "question": "收不到外部邮件有哪些原因？", "expected_doc": "email-troubleshooting.md", "answerable": true},
+    {"id": "mail-03", "category": "邮箱/OA", "question": "邮件附件最大支持多少 MB？超了怎么办？", "expected_doc": "email-troubleshooting.md", "answerable": true},
+    {"id": "mail-04", "category": "邮箱/OA", "question": "发邮件提示发件频率超限，普通账号每小时最多发多少封？", "expected_doc": "email-troubleshooting.md", "answerable": true},
+    {"id": "mail-05", "category": "邮箱/OA", "question": "Outlook 提示无法连接到服务器，配置文件怎么重建？", "expected_doc": "email-troubleshooting.md", "answerable": true},
+    {"id": "mail-06", "category": "邮箱/OA", "question": "OA 系统提示账号未开通权限怎么申请？", "expected_doc": "email-troubleshooting.md", "answerable": true},
+
+    {"id": "acc-01", "category": "账号权限", "question": "新员工入职账号怎么开通，初始密码规则是什么？", "expected_doc": "account-permission.md", "answerable": true},
+    {"id": "acc-02", "category": "账号权限", "question": "忘记密码怎么自助重置？", "expected_doc": "account-permission.md", "answerable": true},
+    {"id": "acc-03", "category": "账号权限", "question": "账号密码输错几次会被锁定，锁定多久？", "expected_doc": "account-permission.md", "answerable": true},
+    {"id": "acc-04", "category": "账号权限", "question": "生产数据库的高敏权限申请需要谁审批？", "expected_doc": "account-permission.md", "answerable": true},
+    {"id": "acc-05", "category": "账号权限", "question": "临时权限有效期多久？到期怎么处理？", "expected_doc": "account-permission.md", "answerable": true},
+    {"id": "acc-06", "category": "账号权限", "question": "员工离职后账号和权限什么时候回收？", "expected_doc": "account-permission.md", "answerable": true},
+
+    {"id": "prt-01", "category": "硬件设备", "question": "打印机显示脱机无法打印怎么处理？", "expected_doc": "printer-hardware.md", "answerable": true},
+    {"id": "prt-02", "category": "硬件设备", "question": "打印机卡纸怎么处理才不损坏设备？", "expected_doc": "printer-hardware.md", "answerable": true},
+    {"id": "prt-03", "category": "硬件设备", "question": "打印机报错 E1 或 E5 分别是什么问题？", "expected_doc": "printer-hardware.md", "answerable": true},
+    {"id": "prt-04", "category": "硬件设备", "question": "电脑蓝屏后日志在哪里导出给运维？", "expected_doc": "printer-hardware.md", "answerable": true},
+    {"id": "prt-05", "category": "硬件设备", "question": "显示器提示无信号怎么排查？", "expected_doc": "printer-hardware.md", "answerable": true},
+    {"id": "prt-06", "category": "硬件设备", "question": "电脑硬件报修和备用机申请流程是什么？", "expected_doc": "printer-hardware.md", "answerable": true},
+
+    {"id": "db-01", "category": "数据库", "question": "连接 MySQL 报 1045 Access denied 是什么原因？", "expected_doc": "database-connect.md", "answerable": true},
+    {"id": "db-02", "category": "数据库", "question": "数据库报 1040 Too many connections 怎么排查？", "expected_doc": "database-connect.md", "answerable": true},
+    {"id": "db-03", "category": "数据库", "question": "连接测试库超时，数据库白名单怎么申请？", "expected_doc": "database-connect.md", "answerable": true},
+    {"id": "db-04", "category": "数据库", "question": "慢 SQL 怎么用 EXPLAIN 排查，全表扫描怎么优化？", "expected_doc": "database-connect.md", "answerable": true},
+    {"id": "db-05", "category": "数据库", "question": "深分页 LIMIT 100000 性能差怎么优化？", "expected_doc": "database-connect.md", "answerable": true},
+    {"id": "db-06", "category": "数据库", "question": "数据库只读账号怎么申请，有效期多久？", "expected_doc": "database-connect.md", "answerable": true},
+
+    {"id": "soft-01", "category": "软件应用", "question": "公司电脑需要安装软件在哪里申请？", "expected_doc": "software-install.md", "answerable": true},
+    {"id": "soft-02", "category": "软件应用", "question": "Office 提示产品未激活怎么处理？KMS 地址和端口是什么？", "expected_doc": "software-install.md", "answerable": true},
+    {"id": "soft-03", "category": "软件应用", "question": "Word 或 Excel 打开卡顿崩溃怎么修复？", "expected_doc": "software-install.md", "answerable": true},
+    {"id": "soft-04", "category": "软件应用", "question": "浏览器访问内网系统提示证书无效怎么办？", "expected_doc": "software-install.md", "answerable": true},
+    {"id": "soft-05", "category": "软件应用", "question": "企业微信登录提示设备受限怎么处理？", "expected_doc": "software-install.md", "answerable": true},
+    {"id": "soft-06", "category": "软件应用", "question": "系统更新后驱动异常如何回滚？", "expected_doc": "software-install.md", "answerable": true},
+
+    {"id": "neg-01", "category": "无关", "question": "公司年会什么时候举办？", "expected_doc": null, "answerable": false},
+    {"id": "neg-02", "category": "无关", "question": "食堂今天的菜单是什么？", "expected_doc": null, "answerable": false},
+    {"id": "neg-03", "category": "无关", "question": "员工停车位怎么申请？", "expected_doc": null, "answerable": false},
+    {"id": "neg-04", "category": "无关", "question": "差旅报销标准是多少？", "expected_doc": null, "answerable": false},
+    {"id": "neg-05", "category": "无关", "question": "年假有几天，怎么休？", "expected_doc": null, "answerable": false},
+    {"id": "neg-06", "category": "无关", "question": "公司班车路线和时间表有吗？", "expected_doc": null, "answerable": false},
+    {"id": "neg-07", "category": "无关", "question": "部门团建经费怎么申请？", "expected_doc": null, "answerable": false},
+    {"id": "neg-08", "category": "无关", "question": "工资每月几号发放？", "expected_doc": null, "answerable": false},
+    {"id": "neg-09", "category": "无关", "question": "公司的股票期权计划怎么参与？", "expected_doc": null, "answerable": false},
+    {"id": "neg-10", "category": "无关", "question": "办公室装修什么时候开始？", "expected_doc": null, "answerable": false},
+    {"id": "neg-11", "category": "无关", "question": "员工健身房开放时间是几点？", "expected_doc": null, "answerable": false},
+    {"id": "neg-12", "category": "无关", "question": "公司附近有推荐的午餐餐厅吗？", "expected_doc": null, "answerable": false}
+  ]
+}

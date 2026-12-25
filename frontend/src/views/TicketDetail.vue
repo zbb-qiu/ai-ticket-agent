@@ -456,6 +456,7 @@ import {
   MergeCellsOutlined,
 } from '@ant-design/icons-vue'
 import { useUserStore } from '@/stores/user'
+import { useGrabStore } from '@/stores/grab'
 import { automationApi, deptApi, ticketApi, userApi } from '@/api'
 import {
   PRIORITY_OPTIONS,
@@ -471,6 +472,7 @@ import {
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+const grabStore = useGrabStore()
 
 const ticketId = computed(() => Number(route.params.id))
 const ticket = ref<any>(null)
@@ -735,10 +737,27 @@ async function onGrab() {
     message.success('抢单成功，落库处理中…')
     await load()
     setTimeout(() => load(), 800)
+  } catch (e) {
+    // 并发被抢/状态已变：刷新详情展示最新状态，避免按钮继续可点
+    await load()
   } finally {
     acting.value = false
   }
 }
+
+// 抢单最终结果 SSE：只处理当前工单，成功/失败都刷新详情
+watch(
+  () => grabStore.lastResult,
+  (res) => {
+    if (!res || Number(res.ticketId) !== Number(ticketId.value)) return
+    if (res.success) {
+      message.success(`工单 #${res.ticketId} 抢单成功，已进入你的处理中`)
+    } else {
+      message.error(res.message || '抢单失败，请刷新后重试')
+    }
+    load()
+  }
+)
 
 // ---------- 动作弹窗 ----------
 type ActionMode = 'assign' | 'transfer' | 'resolve' | 'accept' | 'reject' | 'close' | 'reopen' | 'rate'
@@ -862,6 +881,10 @@ async function submitAction() {
     }
     actionOpen.value = false
     await load()
+  } catch (e) {
+    // 并发流转导致状态已变更（40001）：关闭弹窗并刷新到最新状态，避免用户在过期页面上重复操作
+    actionOpen.value = false
+    await load()
   } finally {
     acting.value = false
   }
@@ -880,6 +903,11 @@ async function onClassify() {
 
 // ---------- 附件 ----------
 async function onUpload(file: File) {
+  // 与后端 multipart 限制保持一致，前端先拦截，避免大文件上传完才报错
+  if (file.size > 10 * 1024 * 1024) {
+    message.error('附件大小不能超过 10MB')
+    return false
+  }
   uploading.value = true
   try {
     await ticketApi.uploadAttachment(ticketId.value, file)

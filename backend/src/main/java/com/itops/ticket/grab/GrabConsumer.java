@@ -95,10 +95,13 @@ public class GrabConsumer {
                 grabStore.removePending(ticketId, userId);
                 // 状态缓存回源 DB，清掉过期的预占信息
                 grabStore.evictStatus(ticketId);
+                // 预占成功但落库冲突（工单已被他人处理/状态变更）：必须推送失败结果，否则前端一直等不到结论
+                sseService.sendResult(userId, new GrabResultVO(ticketId, false, "工单已被他人处理，请刷新列表", traceId));
                 log.warn("[traceId={}] 抢单落库冲突（工单已被他人处理或状态已变更）: ticketId={}, userId={}", traceId, ticketId, userId);
             }
             case TICKET_NOT_FOUND -> {
                 grabStore.removePending(ticketId, userId);
+                sseService.sendResult(userId, new GrabResultVO(ticketId, false, "工单不存在或已被删除", traceId));
                 log.warn("[traceId={}] 工单不存在，丢弃消息: ticketId={}", traceId, ticketId);
             }
         }

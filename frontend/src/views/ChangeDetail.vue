@@ -259,6 +259,9 @@ async function onSubmit() {
     message.success('已提交审批，等待审批人处理')
     submitOpen.value = false
     await load()
+  } catch (e) {
+    submitOpen.value = false
+    await load()
   } finally {
     acting.value = false
   }
@@ -269,6 +272,9 @@ async function onStart() {
   try {
     await changeApi.start(changeId.value)
     message.success('已开始实施')
+    await load()
+  } catch (e) {
+    // 并发状态变更/时间窗冲突：刷新展示最新状态
     await load()
   } finally {
     acting.value = false
@@ -286,6 +292,9 @@ async function onComplete() {
     completeOpen.value = false
     completeRemark.value = ''
     await load()
+  } catch (e) {
+    completeOpen.value = false
+    await load()
   } finally {
     acting.value = false
   }
@@ -296,6 +305,8 @@ async function onCancel() {
   try {
     await changeApi.cancel(changeId.value)
     message.success('变更已取消')
+    await load()
+  } catch (e) {
     await load()
   } finally {
     acting.value = false

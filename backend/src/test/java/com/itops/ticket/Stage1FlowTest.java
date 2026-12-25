@@ -218,6 +218,58 @@ class Stage1FlowTest {
                 .andExpect(jsonPath("$.data.perms").isArray());
     }
 
+    @Test
+    void changePasswordFlow() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"pwd_user\",\"password\":\"pass123\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
+        String token = login("pwd_user", "pass123");
+
+        // 未登录不可改密
+        mockMvc.perform(post("/api/auth/password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldPassword\":\"pass123\",\"newPassword\":\"newpass456\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(40100));
+
+        // 原密码错误 -> 40000
+        mockMvc.perform(post("/api/auth/password")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldPassword\":\"wrong\",\"newPassword\":\"newpass456\"}"))
+                .andExpect(jsonPath("$.code").value(40000));
+
+        // 新密码过短 -> 参数校验 40000
+        mockMvc.perform(post("/api/auth/password")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldPassword\":\"pass123\",\"newPassword\":\"123\"}"))
+                .andExpect(jsonPath("$.code").value(40000));
+
+        // 新旧密码相同 -> 40000
+        mockMvc.perform(post("/api/auth/password")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldPassword\":\"pass123\",\"newPassword\":\"pass123\"}"))
+                .andExpect(jsonPath("$.code").value(40000));
+
+        // 正常修改成功
+        mockMvc.perform(post("/api/auth/password")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"oldPassword\":\"pass123\",\"newPassword\":\"newpass456\"}"))
+                .andExpect(jsonPath("$.code").value(0));
+
+        // 旧密码失效，新密码可登录
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"pwd_user\",\"password\":\"pass123\"}"))
+                .andExpect(jsonPath("$.code").value(40101));
+        login("pwd_user", "newpass456");
+    }
+
     private String login(String username, String password) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)

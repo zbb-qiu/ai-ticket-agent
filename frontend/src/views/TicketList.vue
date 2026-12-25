@@ -203,7 +203,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import {
@@ -213,6 +213,7 @@ import {
   UserSwitchOutlined,
 } from '@ant-design/icons-vue'
 import { useUserStore } from '@/stores/user'
+import { useGrabStore } from '@/stores/grab'
 import { deptApi, ticketApi, userApi } from '@/api'
 import {
   CATEGORY_OPTIONS,
@@ -230,6 +231,7 @@ import TicketCreateModal from '@/components/TicketCreateModal.vue'
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+const grabStore = useGrabStore()
 
 // 工单中心与抢单池复用同一页面，通过路由 meta.pool 区分
 const isPool = computed(() => route.name === 'Pool' || !!route.meta.pool)
@@ -286,8 +288,9 @@ const rowSelection = computed(() => {
   }
 })
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  // silent 用于抢单池定时静默刷新，避免每 10 秒整表 loading 闪烁
+  if (!silent) loading.value = true
   try {
     const params: any = {
       page: query.page,
@@ -311,7 +314,7 @@ async function load() {
     pagination.current = Number(data.page || query.page)
     pagination.pageSize = Number(data.size || query.size)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -348,8 +351,11 @@ async function onGrab(row: any) {
     // 抢单走 MQ 异步落库，立即刷新可能仍是待处理状态，故稍后再拉一次列表
     message.success('抢单成功，落库处理中…')
     previewOpen.value = false
-    await load()
-    setTimeout(() => load(), 800)
+    await load(true)
+    setTimeout(() => load(true), 800)
+  } catch (e) {
+    // 并发被抢/抢单火爆/状态已变：刷新列表把过期行清掉，避免用户反复点同一张
+    await load(true)
   } finally {
     grabbingId.value = null
   }
@@ -444,9 +450,42 @@ watch(
   }
 )
 
+// 抢单最终结果由后端 SSE 推送：成功/失败都给出明确结论并刷新列表
+watch(
+  () => grabStore.lastResult,
+  (res) => {
+    if (!res || !isPool.value) return
+    if (res.success) {
+      message.success(`工单 #${res.ticketId} 抢单成功，已进入你的处理中`)
+    } else {
+      message.error(res.message || `工单 #${res.ticketId} 抢单失败`)
+    }
+    load(true)
+  }
+)
+
+let poolTimer: any = null
+
+function onVisibilityChange() {
+  // 切回标签页时补一次刷新，避免看到过期的抢单池
+  if (document.visibilityState === 'visible') load(true).catch(() => {})
+}
+
 onMounted(() => {
   initOptions()
   load()
+  // 抢单池高并发场景：每 10 秒静默刷新，已被别人抢走的工单自动消失
+  poolTimer = setInterval(() => {
+    if (isPool.value && document.visibilityState === 'visible' && !grabbingId.value) {
+      load(true).catch(() => {})
+    }
+  }, 10000)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+
+onUnmounted(() => {
+  if (poolTimer) clearInterval(poolTimer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 

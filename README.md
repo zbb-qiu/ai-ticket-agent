@@ -256,7 +256,7 @@ Redis 分布式锁（Redisson）预占 → 写 `grab:pending` → RocketMQ 异�
 
 | 项 | 命令 | 结果 |
 |---|---|---|
-| 后端单测（权限矩阵 / 全流程 / 生命周期与 SLA / 工具鉴权 / **V3BusinessFlowTest 11 例**） | `cd backend && mvn test` | 5 个测试类 15 例全部通过（`Stage1FlowTest` / `PermissionMatrixTest` / `TicketLifecycleTest` / `ToolAuthTest` / `V3BusinessFlowTest`） |
+| 后端单测（权限矩阵 / 全流程与自助改密 / 生命周期与 SLA / 工具鉴权 / **V3BusinessFlowTest 11 例**） | `cd backend && mvn test` | 5 个测试类 16 例全部通过（`Stage1FlowTest` / `PermissionMatrixTest` / `TicketLifecycleTest` / `ToolAuthTest` / `V3BusinessFlowTest`） |
 | Agent 离线单测（切分 / 分词 / BM25 / 检索增强 / 多智能体调度 / 工具透传 / 评测集完整性与指标口径 / 体验兜底） | `cd agent && pytest -q tests` | 22 passed |
 | AI 检索评测（需真实环境 + 已导入种子知识） | `python scripts/eval_qa.py` | 输出指标并生成 `docs/AI评测报告.md`（本机未启动容器，报告待真实环境生成） |
 | 前端生产构建 | `cd frontend && npm run build` | 通过 |

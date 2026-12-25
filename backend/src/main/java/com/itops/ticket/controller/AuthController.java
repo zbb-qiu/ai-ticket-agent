@@ -1,6 +1,7 @@
 package com.itops.ticket.controller;
 
 import com.itops.ticket.common.Result;
+import com.itops.ticket.dto.ChangePasswordRequest;
 import com.itops.ticket.dto.LoginRequest;
 import com.itops.ticket.dto.LoginResponse;
 import com.itops.ticket.dto.RegisterRequest;
@@ -38,5 +39,13 @@ public class AuthController {
     @GetMapping("/me")
     public Result<UserVO> me() {
         return Result.ok(authService.getById(SecurityUtils.getLoginUser().getId()));
+    }
+
+    /** 个人中心自助修改密码（需登录） */
+    @PostMapping("/password")
+    @RateLimit(key = "auth:password", limit = 10, windowSeconds = 60)
+    public Result<Void> changePassword(@Valid @RequestBody ChangePasswordRequest request) {
+        authService.changePassword(SecurityUtils.getLoginUser().getId(), request);
+        return Result.ok();
     }
 }

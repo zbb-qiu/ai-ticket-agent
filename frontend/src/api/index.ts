@@ -5,6 +5,7 @@ export const authApi = {
   login: (data: { username: string; password: string }) => http.post('/auth/login', data),
   register: (data: { username: string; password: string }) => http.post('/auth/register', data),
   me: () => http.get('/auth/me'),
+  changePassword: (data: { oldPassword: string; newPassword: string }) => http.post('/auth/password', data),
 }
 
 // ---------- 工单 ----------

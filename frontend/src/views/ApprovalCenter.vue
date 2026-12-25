@@ -280,15 +280,24 @@ async function submitAction() {
     }
     actionOpen.value = false
     await loadTab(activeTab.value)
+  } catch (e) {
+    // 并发审批（他人已处理/已撤回）时关闭弹窗并刷新列表，避免继续在过期任务上操作
+    actionOpen.value = false
+    await loadTab(activeTab.value)
   } finally {
     acting.value = false
   }
 }
 
 async function onWithdraw(id: number) {
-  await approvalApi.withdraw(id)
-  message.success('已撤回')
-  await loadTab(activeTab.value)
+  try {
+    await approvalApi.withdraw(id)
+    message.success('已撤回')
+  } catch (e) {
+    // 拦截器已提示，刷新列表展示最新状态
+  } finally {
+    await loadTab(activeTab.value)
+  }
 }
 
 // ---------- 详情 ----------

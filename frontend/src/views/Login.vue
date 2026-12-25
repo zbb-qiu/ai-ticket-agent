@@ -44,15 +44,18 @@
           </div>
         </div>
         <a-divider style="margin: 16px 0">还没有账号？</a-divider>
-        <a-form layout="inline" :model="regForm" style="justify-content: center" @finish="onRegister">
+        <a-form layout="inline" :model="regForm" style="justify-content: center; row-gap: 8px" @finish="onRegister">
           <a-form-item>
-            <a-input v-model:value="regForm.username" placeholder="注册用户名" style="width: 140px" />
+            <a-input v-model:value="regForm.username" placeholder="用户名(3~50位)" style="width: 140px" autocomplete="username" />
           </a-form-item>
           <a-form-item>
-            <a-input-password v-model:value="regForm.password" placeholder="密码(6位以上)" style="width: 150px" />
+            <a-input-password v-model:value="regForm.password" placeholder="密码(6~50位)" style="width: 150px" autocomplete="new-password" />
           </a-form-item>
           <a-form-item>
-            <a-button :loading="regLoading" @click="onRegister">注册为普通员工</a-button>
+            <a-input-password v-model:value="regForm.confirmPassword" placeholder="确认密码" style="width: 140px" autocomplete="new-password" />
+          </a-form-item>
+          <a-form-item>
+            <a-button html-type="submit" :loading="regLoading">注册为普通员工</a-button>
           </a-form-item>
         </a-form>
       </a-card>
@@ -81,7 +84,7 @@ const userStore = useUserStore()
 const loading = ref(false)
 const regLoading = ref(false)
 const form = reactive({ username: '', password: '' })
-const regForm = reactive({ username: '', password: '' })
+const regForm = reactive({ username: '', password: '', confirmPassword: '' })
 
 function fill(username: string, password: string) {
   form.username = username
@@ -101,18 +104,33 @@ async function onLogin() {
 }
 
 async function onRegister() {
-  if (!regForm.username || !regForm.password) {
+  const username = regForm.username.trim()
+  // 前端先按后端规则校验，避免填完提交才被后端打回
+  if (!username || !regForm.password) {
     message.warning('请填写用户名和密码')
+    return
+  }
+  if (!/^[a-zA-Z0-9_]{3,50}$/.test(username)) {
+    message.warning('用户名需为 3~50 位字母、数字或下划线')
+    return
+  }
+  if (regForm.password.length < 6 || regForm.password.length > 50) {
+    message.warning('密码长度需在 6~50 之间')
+    return
+  }
+  if (regForm.password !== regForm.confirmPassword) {
+    message.warning('两次输入的密码不一致')
     return
   }
   regLoading.value = true
   try {
-    await authApi.register({ username: regForm.username.trim(), password: regForm.password })
+    await authApi.register({ username, password: regForm.password })
     message.success('注册成功，已自动填入账号，请登录')
-    form.username = regForm.username.trim()
+    form.username = username
     form.password = regForm.password
     regForm.username = ''
     regForm.password = ''
+    regForm.confirmPassword = ''
   } finally {
     regLoading.value = false
   }

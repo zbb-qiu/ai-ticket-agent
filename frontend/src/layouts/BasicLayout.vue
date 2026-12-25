@@ -103,7 +103,7 @@
         </div>
         <div class="section-title" style="margin-top: 16px">知识库文档（{{ searchResult.documents.length }}）</div>
         <a-empty v-if="!searchResult.documents.length" description="无匹配文档" :image-style="{ height: '40px' }" />
-        <div v-for="d in searchResult.documents" :key="d.id" class="search-item" @click="goKb">
+        <div v-for="d in searchResult.documents" :key="d.id" class="search-item" @click="goKb(d)">
           <FileTextOutlined style="color: #1677ff" />
           <span>{{ d.docName }}</span>
           <a-tag style="margin-left: 8px">{{ d.category }}</a-tag>
@@ -141,6 +141,7 @@ import {
 } from '@ant-design/icons-vue'
 import { useUserStore } from '@/stores/user'
 import { useNotificationStore } from '@/stores/notification'
+import { useGrabStore } from '@/stores/grab'
 import { searchApi } from '@/api'
 import { formatTime, roleMeta, statusMeta, NOTIFICATION_TYPES } from '@/utils/format'
 
@@ -148,6 +149,7 @@ const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 const notifStore = useNotificationStore()
+const grabStore = useGrabStore()
 
 const icons: Record<string, any> = {
   DashboardOutlined,
@@ -223,9 +225,11 @@ function goTicket(id: number) {
   router.push(`/tickets/${id}`)
 }
 
-function goKb() {
+function goKb(doc?: any) {
   searchOpen.value = false
-  router.push('/kb')
+  // 带上文档名，知识库页自动筛选到该文档，而不是只跳到泛列表
+  if (doc?.docName) router.push({ path: '/kb', query: { keyword: doc.docName } })
+  else router.push('/kb')
 }
 
 function notifType(type: string) {
@@ -273,6 +277,8 @@ function onUserMenu({ key }: { key: string }) {
   if (key === 'logout') {
     notifStore.disconnect()
     notifStore.reset()
+    grabStore.disconnect()
+    grabStore.reset()
     userStore.logout()
     router.push('/login')
   }
@@ -284,12 +290,15 @@ onMounted(() => {
   notifStore.refreshUnread()
   notifStore.fetchList({ page: 1, size: 20 })
   notifStore.connect()
+  // 抢单结果推送：有 ticket:grab 权限才需要建连
+  if (userStore.hasPerm('ticket:grab')) grabStore.connect()
   timer = setInterval(() => notifStore.refreshUnread(), 60000)
 })
 
 onUnmounted(() => {
   if (timer) clearInterval(timer)
   notifStore.disconnect()
+  grabStore.disconnect()
 })
 
 watch(

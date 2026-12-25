@@ -5,6 +5,7 @@
         <h2 class="page-title">个人中心</h2>
         <div class="page-subtitle">账号信息、权限点与我的工单概览</div>
       </div>
+      <a-button @click="openPwdModal"><LockOutlined /> 修改密码</a-button>
     </div>
 
     <a-row :gutter="16">
@@ -85,15 +86,39 @@
         </a-card>
       </a-col>
     </a-row>
+
+    <!-- 自助修改密码：不再需要找管理员重置 -->
+    <a-modal
+      v-model:open="pwdOpen"
+      title="修改密码"
+      :confirm-loading="pwdSubmitting"
+      ok-text="确认修改"
+      @ok="submitPwd"
+      @cancel="resetPwdForm"
+    >
+      <a-form ref="pwdFormRef" :model="pwdForm" :rules="pwdRules" layout="vertical">
+        <a-form-item label="原密码" name="oldPassword">
+          <a-input-password v-model:value="pwdForm.oldPassword" placeholder="请输入当前密码" autocomplete="current-password" />
+        </a-form-item>
+        <a-form-item label="新密码" name="newPassword">
+          <a-input-password v-model:value="pwdForm.newPassword" placeholder="6~50 位" autocomplete="new-password" />
+        </a-form-item>
+        <a-form-item label="确认新密码" name="confirmPassword">
+          <a-input-password v-model:value="pwdForm.confirmPassword" placeholder="再次输入新密码" autocomplete="new-password" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { RobotOutlined } from '@ant-design/icons-vue'
+import { message } from 'ant-design-vue'
+import type { FormInstance } from 'ant-design-vue'
+import { LockOutlined, RobotOutlined } from '@ant-design/icons-vue'
 import { useUserStore } from '@/stores/user'
-import { ticketApi } from '@/api'
+import { authApi, ticketApi } from '@/api'
 import { formatTime, priorityMeta, roleMeta, statusMeta } from '@/utils/format'
 
 const router = useRouter()
@@ -150,6 +175,61 @@ onMounted(async () => {
   }
   load()
 })
+
+// ---------- 修改密码 ----------
+const pwdOpen = ref(false)
+const pwdSubmitting = ref(false)
+const pwdFormRef = ref<FormInstance>()
+const pwdForm = reactive({ oldPassword: '', newPassword: '', confirmPassword: '' })
+const pwdRules = {
+  oldPassword: [{ required: true, message: '请输入原密码', trigger: 'blur' }],
+  newPassword: [
+    { required: true, message: '请输入新密码', trigger: 'blur' },
+    { min: 6, max: 50, message: '新密码长度需在 6~50 之间', trigger: 'blur' },
+  ],
+  confirmPassword: [
+    { required: true, message: '请再次输入新密码', trigger: 'blur' },
+    {
+      validator: (_: any, value: string) =>
+        !value || value === pwdForm.newPassword
+          ? Promise.resolve()
+          : Promise.reject(new Error('两次输入的新密码不一致')),
+      trigger: 'blur',
+    },
+  ],
+}
+
+function openPwdModal() {
+  resetPwdForm()
+  pwdOpen.value = true
+}
+
+function resetPwdForm() {
+  pwdForm.oldPassword = ''
+  pwdForm.newPassword = ''
+  pwdForm.confirmPassword = ''
+}
+
+async function submitPwd() {
+  try {
+    await pwdFormRef.value?.validate()
+  } catch (e) {
+    return
+  }
+  if (pwdForm.newPassword === pwdForm.oldPassword) {
+    message.warning('新密码不能与原密码相同')
+    return
+  }
+  pwdSubmitting.value = true
+  try {
+    await authApi.changePassword({ oldPassword: pwdForm.oldPassword, newPassword: pwdForm.newPassword })
+    message.success('密码已修改，下次登录请使用新密码')
+    pwdOpen.value = false
+    resetPwdForm()
+  } finally {
+    pwdSubmitting.value = false
+  }
+}
 </script>
 
 <style scoped>

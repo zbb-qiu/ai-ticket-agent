@@ -65,9 +65,18 @@
 
         <a-card :bordered="false" title="文档列表">
           <template #extra>
-            <a-tag color="blue">共 {{ docs.length }} 篇</a-tag>
+            <a-space>
+              <a-input
+                v-model:value="docKeyword"
+                placeholder="筛选文档名称/分类"
+                allow-clear
+                size="small"
+                style="width: 180px"
+              />
+              <a-tag color="blue">共 {{ filteredDocs.length }} 篇</a-tag>
+            </a-space>
           </template>
-          <a-table :columns="columns" :data-source="docs" :loading="loading" :pagination="{ pageSize: 8 }" row-key="id" size="middle">
+          <a-table :columns="columns" :data-source="filteredDocs" :loading="loading" :pagination="{ pageSize: 8 }" row-key="id" size="middle">
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'docName'">
                 <div style="display: flex; align-items: center; gap: 8px">
@@ -123,7 +132,7 @@
               </template>
             </template>
             <template #emptyText>
-              <a-empty description="知识库暂无文档，上传运维手册或 FAQ 开始使用" />
+              <a-empty :description="docKeyword ? '无匹配文档，可清空筛选查看全部' : '知识库暂无文档，上传运维手册或 FAQ 开始使用'" />
             </template>
           </a-table>
         </a-card>
@@ -200,7 +209,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
 import {
   ReloadOutlined,
@@ -213,9 +223,27 @@ import { useUserStore } from '@/stores/user'
 import { kbApi } from '@/api'
 import { CATEGORY_OPTIONS, formatTime } from '@/utils/format'
 
+const route = useRoute()
 const userStore = useUserStore()
 const canManage = computed(() => userStore.hasPerm('kb:manage'))
 const canReview = computed(() => userStore.hasPerm('kb:review'))
+
+// 文档列表本地筛选：支持全局搜索跳转后自动定位（?keyword=文档名）
+const docKeyword = ref('')
+const filteredDocs = computed(() => {
+  const kw = docKeyword.value.trim().toLowerCase()
+  if (!kw) return docs.value
+  return docs.value.filter(
+    (d: any) => (d.docName || '').toLowerCase().includes(kw) || (d.category || '').toLowerCase().includes(kw)
+  )
+})
+watch(
+  () => route.query.keyword,
+  (val) => {
+    docKeyword.value = val ? String(val) : ''
+  },
+  { immediate: true }
+)
 
 // ---------- 知识缺口（v3.3） ----------
 const gaps = ref<any[]>([])

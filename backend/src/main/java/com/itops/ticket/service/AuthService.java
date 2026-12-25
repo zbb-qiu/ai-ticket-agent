@@ -1,8 +1,10 @@
 package com.itops.ticket.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.itops.ticket.common.BusinessException;
 import com.itops.ticket.common.ResultCode;
+import com.itops.ticket.dto.ChangePasswordRequest;
 import com.itops.ticket.dto.LoginRequest;
 import com.itops.ticket.dto.LoginResponse;
 import com.itops.ticket.dto.RegisterRequest;
@@ -79,6 +81,23 @@ public class AuthService {
         response.setExpiresIn(jwtUtils.getExpireSeconds());
         response.setUser(toVO(user, perms));
         return response;
+    }
+
+    /** 个人中心自助改密：校验原密码，避免只凭已登录 token 就能改掉密码 */
+    public void changePassword(Long userId, ChangePasswordRequest request) {
+        User user = userMapper.selectById(userId);
+        if (user == null) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED, "用户不存在或已被删除");
+        }
+        if (!passwordEncoder.matches(request.getOldPassword(), user.getPassword())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "原密码不正确");
+        }
+        if (request.getOldPassword().equals(request.getNewPassword())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "新密码不能与原密码相同");
+        }
+        userMapper.update(null, new LambdaUpdateWrapper<User>()
+                .eq(User::getId, userId)
+                .set(User::getPassword, passwordEncoder.encode(request.getNewPassword())));
     }
 
     public UserVO getById(Long userId) {

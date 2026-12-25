@@ -211,6 +211,9 @@ async function onClaim() {
     await problemApi.claim(problemId.value)
     message.success('已认领，开始分析')
     await load()
+  } catch (e) {
+    // 并发被他人认领/状态已变：刷新展示最新状态
+    await load()
   } finally {
     acting.value = false
   }
@@ -234,6 +237,9 @@ async function onResolve() {
     message.success('问题已解决')
     resolveOpen.value = false
     await load()
+  } catch (e) {
+    resolveOpen.value = false
+    await load()
   } finally {
     acting.value = false
   }
@@ -244,6 +250,8 @@ async function onClose() {
   try {
     await problemApi.close(problemId.value)
     message.success('问题已关闭')
+    await load()
+  } catch (e) {
     await load()
   } finally {
     acting.value = false
@@ -256,6 +264,8 @@ async function onReopen() {
     await problemApi.reopen(problemId.value)
     message.success('问题已重开')
     await load()
+  } catch (e) {
+    await load()
   } finally {
     acting.value = false
   }
@@ -266,6 +276,8 @@ async function onCancel() {
   try {
     await problemApi.cancel(problemId.value)
     message.success('问题已取消')
+    await load()
+  } catch (e) {
     await load()
   } finally {
     acting.value = false

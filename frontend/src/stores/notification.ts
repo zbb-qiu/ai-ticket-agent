@@ -60,7 +60,9 @@ export const useNotificationStore = defineStore('notification', () => {
   }
 
   async function connect() {
-    if (controller || stopped) return
+    if (controller) return
+    // 退出后重新登录时允许重新建连，否则通知 SSE 永远不再连接
+    stopped = false
     const token = getToken()
     if (!token) return
     controller = new AbortController()

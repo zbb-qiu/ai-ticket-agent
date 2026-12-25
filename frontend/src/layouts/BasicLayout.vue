@@ -250,7 +250,15 @@ async function onNotificationClick(n: any) {
     }
   }
   notifOpen.value = false
-  if (n.refType === 'TICKET' && n.refId) {
+  // 通知按 refType 跳转到对应业务详情；此前只处理工单，变更/问题/审批通知点了没反应
+  const refType = n.refType || ''
+  if (refType === 'APPROVAL') {
+    router.push('/approvals')
+  } else if (refType === 'CHANGE' && n.refId) {
+    router.push(`/changes/${n.refId}`)
+  } else if (refType === 'PROBLEM' && n.refId) {
+    router.push(`/problems/${n.refId}`)
+  } else if (n.refId) {
     router.push(`/tickets/${n.refId}`)
   }
 }

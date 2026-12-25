@@ -116,6 +116,14 @@
 
       <!-- 输入区 -->
       <div class="ai-input">
+        <!-- 转人工建单成功后给出直达入口 -->
+        <div v-if="createdTicketId" class="need-human-tip">
+          <span>工单 #{{ createdTicketId }} 已提交，可在工单详情查看 AI 分类与处理进展。</span>
+          <a-space :size="8">
+            <a-button size="small" type="primary" @click="router.push(`/tickets/${createdTicketId}`)">查看工单</a-button>
+            <a-button size="small" @click="createdTicketId = null">知道了</a-button>
+          </a-space>
+        </div>
         <!-- 未命中兜底：不硬答，给出转人工建单入口（问题已记录到知识缺口，便于后台补文档） -->
         <div v-if="humanQuestion" class="need-human-tip">
           <span>{{ humanTip }}</span>
@@ -148,6 +156,7 @@
 
 <script setup lang="ts">
 import { computed, h, nextTick, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { Avatar, message, Modal } from 'ant-design-vue'
 import { Bubble, Sender } from 'ant-design-x-vue'
 import {
@@ -173,6 +182,7 @@ const PROMPTS = [
   '电脑蓝屏重启后如何导出日志给运维？',
 ]
 
+const router = useRouter()
 const sessions = ref<any[]>([])
 const activeId = ref<number | null>(null)
 const keyword = ref('')
@@ -189,14 +199,17 @@ const humanQuestion = ref('')
 const DEFAULT_HUMAN_TIP = '知识库中未找到可靠依据，该问题已记录，建议转人工处理。'
 const humanTip = ref(DEFAULT_HUMAN_TIP)
 const createOpen = ref(false)
+const createdTicketId = ref<number | null>(null)
 const humanPreset = computed(() => ({
   title: humanQuestion.value ? humanQuestion.value.slice(0, 40) : '',
   description: humanQuestion.value,
 }))
 
-function onTicketCreated() {
+function onTicketCreated(ticket: any) {
   message.success('工单已提交，可在工单中心查看处理进展')
   humanQuestion.value = ''
+  // 留在对话页不打断提问，但给出新工单号与直达入口
+  createdTicketId.value = ticket?.id ?? null
 }
 
 const activeSession = computed(() => sessions.value.find((s) => s.id === activeId.value) || null)
@@ -275,6 +288,8 @@ async function selectSession(id: number) {
   }
   activeId.value = id
   live.value = null
+  humanQuestion.value = ''
+  createdTicketId.value = null
   const list: any = await chatApi.messages(id)
   messages.value = list || []
   scrollToBottom()
@@ -290,6 +305,8 @@ async function newSession() {
   activeId.value = s.id
   messages.value = []
   live.value = null
+  humanQuestion.value = ''
+  createdTicketId.value = null
 }
 
 function startNewChat() {
@@ -297,6 +314,8 @@ function startNewChat() {
   activeId.value = null
   messages.value = []
   live.value = null
+  humanQuestion.value = ''
+  createdTicketId.value = null
 }
 
 async function onSessionMenu(key: string, s: any) {
@@ -316,7 +335,8 @@ async function onSessionMenu(key: string, s: any) {
         const title = value.trim()
         if (!title) {
           message.warning('标题不能为空')
-          return
+          // 返回 rejected Promise 让弹窗保持打开，避免输入丢失
+          return Promise.reject(new Error('empty title'))
         }
         await chatApi.renameSession(s.id, title)
         s.title = title
@@ -383,6 +403,7 @@ async function send(text?: string) {
     })
     live.value = { content: '', sources: [], loading: true, trace: [], needHuman: false }
     humanQuestion.value = ''
+    createdTicketId.value = null
     scrollToBottom()
 
     await streamAsk(activeId.value as number, question, (event, data) => {

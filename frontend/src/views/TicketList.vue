@@ -410,8 +410,13 @@ async function doBatchAssign() {
   }
 }
 
-function onCreated() {
+function onCreated(ticket: any) {
   createOpen.value = false
+  if (ticket?.id) {
+    // 建单后直达详情，方便立即查看 AI 分类/推荐处理组结果与后续流转
+    router.push(`/tickets/${ticket.id}`)
+    return
+  }
   load()
 }
 

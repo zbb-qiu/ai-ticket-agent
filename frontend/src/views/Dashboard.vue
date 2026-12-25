@@ -241,8 +241,13 @@ async function load() {
   }
 }
 
-function onCreated() {
+function onCreated(ticket: any) {
   createOpen.value = false
+  if (ticket?.id) {
+    // 建单后直达详情，避免用户提交完不知道工单去了哪里
+    router.push(`/tickets/${ticket.id}`)
+    return
+  }
   load()
 }
 

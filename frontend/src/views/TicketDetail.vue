@@ -804,6 +804,15 @@ async function submitAction() {
     message.warning('请选择评分')
     return
   }
+  // 解决说明/驳回原因必填：后端缺省只写「问题已解决，请验收」，验收人与知识草稿都拿不到有效信息
+  if (mode === 'resolve' && !actionForm.remark.trim()) {
+    message.warning('请填写解决方案与验证方式，便于报单人验收和知识沉淀')
+    return
+  }
+  if (mode === 'reject' && !actionForm.remark.trim()) {
+    message.warning('请填写驳回原因，便于工程师定位问题')
+    return
+  }
   acting.value = true
   try {
     switch (mode) {

@@ -201,7 +201,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 import {
   ReloadOutlined,
   UploadOutlined,
@@ -331,6 +331,24 @@ async function load() {
 }
 
 async function onToggle(record: any, checked: boolean) {
+  // 停用会立即从向量库移除，AI 助手将检索不到该文档，属于影响面较大的操作，先二次确认
+  if (!checked) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        Modal.confirm({
+          title: '停用文档',
+          content: `停用「${record.docName}」后会从向量库移除，AI 助手将不再检索到该文档，确定停用吗？`,
+          okText: '停用',
+          okType: 'danger',
+          cancelText: '取消',
+          onOk: () => resolve(),
+          onCancel: () => reject(new Error('cancel')),
+        })
+      })
+    } catch (e) {
+      return
+    }
+  }
   switchingId.value = record.id
   try {
     await kbApi.setStatus(record.id, checked ? 1 : 0)

@@ -7,7 +7,7 @@
 
 ---
 
-## 一、核心特性（v3.1）
+## 一、核心特性（v3.3）
 
 ### 1.1 工单与平台底座（v2.0）
 
@@ -191,13 +191,14 @@ cd frontend && npm install && npm run dev
 
 1. **服务目录提单**：`employee` 登录 → 服务目录 → 选择「VPN 接入申请」→ 动态表单填写 → 提交；自动带入默认优先级与处理组。
 2. **智能派单与自动化**：`supervisor` 进入工单详情 → 「智能派单」按技能与当日值班选人；`admin` 在「自动化规则」配置「VPN 分类自动指派网络组 + 内部备注」→ 新单创建后自动生效（执行日志可查）。
-3. **工程师处理**：`engineer` 抢单池抢单 → AI 面板「处理建议 / 相似工单 / 回复草稿」→ 公开回复与内部备注 → 提交解决。
+3. **工程师处理**：`engineer` 抢单池抢单 → AI 面板「处理建议 / 相似工单 / 回复草稿」→ 公开回复与内部备注 → 提交解决（自动生成待审核知识草稿）。
 4. **验收与评价**：`employee` 验收通过 → 评价 5 星 → 关闭；需要时「重开」。
 5. **关联 / 子任务 / 合并**：详情页右栏「关联与子任务」→ 添加关联、拆子任务（父单展示进度）、将重复单合并到主单（源单锁定）。
 6. **问题管理**：`supervisor` 新建问题单 → 关联故障工单 → 填写根因与规避 → 解决 → 「沉淀为知识」生成草稿。
 7. **知识审核**：`supervisor` 进入知识库 → 待审核草稿 → 通过（写入向量库后发布）或驳回。
 8. **变更 + 审批**：`engineer` 提交普通变更（选择 2 级审批模板）→ `supervisor` 在审批中心审批 → 通过后变更自动变为「已批准」→ 实施中 → 完成。
 9. **CMDB 影响分析**：`admin` 维护配置项与关系（成环被拦截）→ 对核心应用做影响分析，查看下游节点、未关闭工单与在途变更。
+10. **AI 助手与知识闭环**：全新部署知识库为空，先在知识库上传 1~2 篇 SOP（如 VPN 排查手册，否则 AI 会按设计拒答）；`employee` 进入 AI 助手提问「VPN 连不上怎么排查？」查看调度轨迹与引用来源；再问一个知识库没有的问题 → 触发兜底与「转人工建单」；`supervisor` 在知识库页「知识缺口」看到该问题，补文档后标记已处理。
 10. **告警接入**：`curl -X POST http://localhost:8088/api/webhooks/alerts -H "X-Webhook-Token: dev-webhook-token-change-me" -H "Content-Type: application/json" -d '{"alerts":[{"status":"firing","labels":{"alertname":"DiskFull","instance":"db-01"},"annotations":{"summary":"磁盘使用率 95%"}}]}'` → 自动建告警工单；重复告警追加评论而非重复建单。
 11. **值班与排班**：`supervisor` 在「值班与技能」维护排班与工程师技能标签。
 12. **统计与导出**：统计看板查看满意度分布（CSAT）→ 导出工单 CSV。
@@ -256,10 +257,10 @@ Redis 分布式锁（Redisson）预占 → 写 `grab:pending` → RocketMQ 异�
 | Agent 离线单测（切分 / 分词 / BM25 / 检索增强 / 多智能体调度 / 工具透传） | `cd agent && pytest -q tests` | 16 passed |
 | 前端生产构建 | `cd frontend && npm run build` | 通过 |
 | v2 全链路验收（57 项） | `python scripts/verify_v2.py` | 57 PASS / 0 FAIL |
-| **v3 全链路验收（53 项）** | `python scripts/verify_v3.py` | **53 PASS / 0 FAIL** |
+| **v3 全链路验收（82 项）** | `python scripts/verify_v3.py` | **82 PASS / 0 FAIL** |
 | v2 并发复测 | `python scripts/loadtest_v2.py --users 200 --query 300` | 200 并发抢 1 单：仅 1 人成功、DB 仅 1 条 GRAB；300 并发列表查询 0 错误 |
 | 前端页面走查（四角色 + v3 全页面） | Playwright 脚本（截图见 `docs/screenshots/`） | v2 闭环 + v3 九个新页面与工单详情，0 控制台错误 |
-| 容器化全栈（`docker compose up -d`） | 经 Nginx 8088 访问前端与 `/api` 代理 | 后端 health UP、`verify_v2.py` 57 PASS、`verify_v3.py` 53 PASS |
+| 容器化全栈（`docker compose up -d`） | 经 Nginx 8088 访问前端与 `/api` 代理 | 后端 health UP、`verify_v2.py` 57 PASS、`verify_v3.py` 82 PASS |
 
 `verify_v3.py` 覆盖：权限点 45 项、问题单、审批模板与变更两级审批、CMDB 成环与影响分析、服务目录动态表单、自动化规则试运行与执行日志、值班技能与智能派单、关联合并子任务、Webhook 去重与恢复、知识草稿审核、CSAT 与 CSV 导出、前端页面入口。
 

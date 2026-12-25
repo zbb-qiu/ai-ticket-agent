@@ -631,6 +631,8 @@ public class TicketService {
         fireAutomation(AutomationService.EVENT_RESOLVED, id);
         // 已解决工单写入向量库（供相似工单检索），外部调用放在事务提交后且失败不影响主流程
         indexSolvedTicketAfterCommit(id);
+        // 同时自动沉淀为待审核知识草稿：审核通过后才进入知识问答库，防止未审核经验污染知识库
+        autoDraftKbAfterCommit(id);
         return detailInternal(id);
     }
 
@@ -1115,6 +1117,12 @@ public class TicketService {
     @Transactional
     public KbDocument toKb(Long id, LoginUser operator) {
         Ticket ticket = requireVisibleTicket(id, operator);
+        return createKbDraft(ticket, operator.getId());
+    }
+
+    /** 组装知识草稿原文：标题/现象/分类/AI 摘要/处理过程留痕 */
+    private String buildKbDraftContent(Ticket ticket) {
+        Long id = ticket.getId();
         StringBuilder content = new StringBuilder();
         content.append("标题：").append(ticket.getTitle()).append("\n")
                 .append("现象描述：").append(ticket.getDescription()).append("\n");
@@ -1132,7 +1140,12 @@ public class TicketService {
         if (StringUtils.hasText(remarks)) {
             content.append("处理过程：\n").append(remarks).append("\n");
         }
-        String baseName = "工单 #" + id + " " + ticket.getTitle();
+        return content.toString();
+    }
+
+    /** 新建待审核知识草稿（status=0 + review_status=0 双重保证不会被检索到） */
+    private KbDocument createKbDraft(Ticket ticket, Long uploaderId) {
+        String baseName = "工单 #" + ticket.getId() + " " + ticket.getTitle();
         if (baseName.length() > 190) {
             baseName = baseName.substring(0, 190);
         }
@@ -1145,20 +1158,54 @@ public class TicketService {
         KbDocument doc = new KbDocument();
         doc.setDocName(docName);
         doc.setCategory(StringUtils.hasText(ticket.getCategory()) ? ticket.getCategory() : "工单沉淀");
-        // status=0 停用 + review_status=0 待审核：双重保证草稿不会被检索到
         doc.setStatus(0);
         doc.setReviewStatus(0);
         doc.setSourceType("TICKET");
-        doc.setSourceId(id);
+        doc.setSourceId(ticket.getId());
         doc.setVersion(1);
         doc.setChunkCount(0);
-        doc.setUploaderId(operator.getId());
-        doc.setContent(content.toString());
+        doc.setUploaderId(uploaderId);
+        doc.setContent(buildKbDraftContent(ticket));
         doc.setCreateTime(now);
         doc.setUpdateTime(now);
         kbDocumentMapper.insert(doc);
-        auditService.record("TICKET_TO_KB", "TICKET", String.valueOf(id), "沉淀知识草稿：" + docName);
+        auditService.record("TICKET_TO_KB", "TICKET", String.valueOf(ticket.getId()), "沉淀知识草稿：" + docName);
         return doc;
+    }
+
+    /**
+     * 工单解决后自动生成待审核知识草稿（v3.3 工单回流审核）：
+     * 只入草稿不直接进向量库，避免错误/不完整的处理经验污染知识库；由 kb:review 人员审核通过后才发布。
+     */
+    private void autoDraftKbAfterCommit(Long ticketId) {
+        Runnable task = () -> {
+            try {
+                Ticket ticket = ticketMapper.selectById(ticketId);
+                if (ticket == null) {
+                    return;
+                }
+                Long exists = kbDocumentMapper.selectCount(new LambdaQueryWrapper<KbDocument>()
+                        .eq(KbDocument::getSourceType, "TICKET")
+                        .eq(KbDocument::getSourceId, ticketId)
+                        .in(KbDocument::getReviewStatus, 0, 1));
+                if (exists != null && exists > 0) {
+                    return; // 已有待审/已发布草稿，避免重复沉淀
+                }
+                createKbDraft(ticket, ticket.getCreatorId());
+            } catch (Exception e) {
+                log.warn("工单自动沉淀知识草稿失败（不影响主流程）: ticketId={}, reason={}", ticketId, e.getMessage());
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    task.run();
+                }
+            });
+        } else {
+            task.run();
+        }
     }
 
     // ==================== 内部工具 ====================

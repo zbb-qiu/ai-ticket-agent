@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -67,8 +68,12 @@ public class ChatController {
     /** 发送消息：同步阶段落库用户消息并校验归属，随后以 SSE 流式返回 AI 回答并在结束后落库 */
     @PostMapping(value = "/sessions/{id}/messages", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @RateLimit(key = "chat:ask", limit = 20, windowSeconds = 60, dimension = RateLimit.Dimension.USER)
-    public ResponseEntity<StreamingResponseBody> ask(@PathVariable Long id, @Valid @RequestBody ChatAskRequest request) {
-        ChatService.PreparedChat prepared = chatService.prepare(id, request.getQuestion(), SecurityUtils.getLoginUser());
+    public ResponseEntity<StreamingResponseBody> ask(@PathVariable Long id, @Valid @RequestBody ChatAskRequest request,
+                                                     @RequestHeader(value = "Authorization", required = false) String authorization) {
+        // 透传用户 JWT 给 Agent：Agent 调工具时以当前用户身份查询，后端按该用户数据权限校验（避免内部 token 越权）
+        String userToken = authorization != null && authorization.startsWith("Bearer ")
+                ? authorization.substring(7).trim() : null;
+        ChatService.PreparedChat prepared = chatService.prepare(id, request.getQuestion(), SecurityUtils.getLoginUser(), userToken);
         StreamingResponseBody stream = out -> chatService.streamAnswer(prepared, out);
         return ResponseEntity.ok()
                 .contentType(MediaType.TEXT_EVENT_STREAM)

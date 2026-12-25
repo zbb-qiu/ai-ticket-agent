@@ -77,6 +77,9 @@ export const kbApi = {
   drafts: () => http.get('/kb/drafts'),
   approve: (id: number) => http.post(`/kb/documents/${id}/approve`),
   reject: (id: number, remark?: string) => http.post(`/kb/documents/${id}/reject`, { remark }),
+  // v3.3：知识缺口（AI 未命中问题）与处理
+  gaps: (limit = 50) => http.get('/kb/gaps', { params: { limit } }),
+  resolveGap: (id: number) => http.post(`/kb/gaps/${id}/resolved`),
 }
 
 // ---------- 统计 ----------

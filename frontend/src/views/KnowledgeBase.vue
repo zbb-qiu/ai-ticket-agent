@@ -44,6 +44,25 @@
           </a-table>
         </a-card>
 
+        <!-- 知识缺口（v3.3）：AI 未命中/低置信度问题，据此补充文档形成知识闭环 -->
+        <a-card v-if="canReview" :bordered="false" title="知识缺口" style="margin-bottom: 16px">
+          <template #extra>
+            <a-tag :color="gaps.length ? 'red' : 'default'">{{ gaps.length }} 条待补充</a-tag>
+          </template>
+          <a-table :columns="gapColumns" :data-source="gaps" :loading="gapLoading" :pagination="{ pageSize: 5 }" row-key="id" size="small">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'score'">{{ Number(record.score || 0).toFixed(2) }}</template>
+              <template v-else-if="column.key === 'createTime'">{{ formatTime(record.createTime, 'MM-DD HH:mm') }}</template>
+              <template v-else-if="column.key === 'action'">
+                <a-button v-if="canManage" type="link" size="small" @click="onResolveGap(record)">标记已处理</a-button>
+              </template>
+            </template>
+            <template #emptyText>
+              <a-empty description="暂无知识缺口，AI 未命中的问题会记录在这里" :image-style="{ height: '36px' }" />
+            </template>
+          </a-table>
+        </a-card>
+
         <a-card :bordered="false" title="文档列表">
           <template #extra>
             <a-tag color="blue">共 {{ docs.length }} 篇</a-tag>
@@ -197,6 +216,34 @@ import { CATEGORY_OPTIONS, formatTime } from '@/utils/format'
 const userStore = useUserStore()
 const canManage = computed(() => userStore.hasPerm('kb:manage'))
 const canReview = computed(() => userStore.hasPerm('kb:review'))
+
+// ---------- 知识缺口（v3.3） ----------
+const gaps = ref<any[]>([])
+const gapLoading = ref(false)
+const gapColumns = [
+  { title: '用户问题', dataIndex: 'question', key: 'question', ellipsis: true },
+  { title: '最高相关度', key: 'score', width: 100 },
+  { title: '提问人', dataIndex: 'userName', key: 'userName', width: 100 },
+  { title: '时间', key: 'createTime', width: 110 },
+  { title: '操作', key: 'action', width: 100 },
+]
+
+async function loadGaps() {
+  if (!canReview.value) return
+  gapLoading.value = true
+  try {
+    const list: any = await kbApi.gaps()
+    gaps.value = list || []
+  } finally {
+    gapLoading.value = false
+  }
+}
+
+async function onResolveGap(record: any) {
+  await kbApi.resolveGap(record.id)
+  message.success('已标记为已处理')
+  await loadGaps()
+}
 
 // ---------- 待审核草稿（v3.1） ----------
 const drafts = ref<any[]>([])
@@ -379,6 +426,7 @@ async function onSearch() {
 onMounted(() => {
   load()
   loadDrafts()
+  loadGaps()
 })
 </script>
 

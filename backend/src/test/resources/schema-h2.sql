@@ -442,3 +442,12 @@ CREATE TABLE ticket_relation (
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uk_ticket_rel UNIQUE (ticket_id, related_ticket_id, relation_type)
 );
+
+CREATE TABLE kb_gap (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    question VARCHAR(500) NOT NULL,
+    score DECIMAL(6,4) NOT NULL DEFAULT 0,
+    user_id BIGINT,
+    resolved TINYINT NOT NULL DEFAULT 0,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

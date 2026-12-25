@@ -37,6 +37,19 @@ public class KbController {
         return Result.ok(kbService.list());
     }
 
+    /** 知识缺口列表（v3.3）：AI 未命中/低置信度的问题（仅知识审核/运营人员可见） */
+    @GetMapping("/gaps")
+    @PreAuthorize("hasAuthority('kb:review')")
+    public Result<List<Map<String, Object>>> gaps(@RequestParam(defaultValue = "50") int limit) {
+        return Result.ok(kbService.gaps(limit));
+    }
+
+    @PostMapping("/gaps/{id}/resolved")
+    @PreAuthorize("hasAuthority('kb:manage')")
+    public Result<Map<String, Object>> resolveGap(@PathVariable Long id) {
+        return Result.ok(kbService.resolveGap(id, SecurityUtils.getLoginUser()));
+    }
+
     /** 待审核知识草稿（v3.1-K） */
     @GetMapping("/drafts")
     @PreAuthorize("hasAuthority('kb:review')")

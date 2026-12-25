@@ -418,3 +418,66 @@ sequenceDiagram
 ### 9.7 服务目录动态表单校验
 
 `service_catalog.form_schema` 为 JSON 数组，字段 `{key,label,type,required,options,placeholder}`：`key` 需匹配 `^[a-zA-Z0-9_]{1,32}$`，`type` 白名单 `text/textarea/select/radio/number/date`，字段数 ≤20。提单时 `TicketCreateRequest` 携带 `catalogId + formData`，`ServiceCatalogService.applyCatalog` 校验必填/选项/数字范围后生成标题（`目录名 - 昵称`）、追加描述字段列表，并按目录默认值补全优先级与处理组；普通提单走原有必填校验。
+
+---
+
+## 十、v3.3 AI 协同与知识闭环架构
+
+### 10.1 多智能体协同（LangGraph Supervisor 模式）
+
+入口 `route` 按规则判定：诊断/方案类关键词（排查、怎么处理、建议…）或长问题（≥30 字）进入多智能体，其余保持单 Agent 路径（省一次路由大模型调用）。
+
+```mermaid
+flowchart TD
+    Q[用户问题] --> R{route 规则分流}
+    R -->|简单问答/单工具| S1[retrieve 改写+多路召回+重排+阈值] --> S2[answer / agent+tools]
+    R -->|诊断/方案类/长问题| SUP[supervisor 结构化路由<br/>JSON next + 最多 4 轮 + 已访问不重复]
+    SUP -->|kb_agent| KB[kb_agent 知识库检索问答]
+    SUP -->|ticket_agent| TK[ticket_agent 工具调用<br/>透传用户 JWT]
+    SUP -->|diagnostic_agent| DG[diagnostic_agent<br/>知识库 + 相似历史工单]
+    SUP -->|finish| RV[reviewer 答案校验]
+    KB --> SUP
+    TK --> SUP
+    DG --> SUP
+    RV -->|有答案且有来源/工具证据| OUT[流式输出 + 引用来源]
+    RV -->|无答案或无任何依据| FB[兜底话术 + need_human=true<br/>记录 kb_gap + 转人工建单入口]
+```
+
+- **共享 State**：`AgentState` 增加 `user_token / multi / next_agent / agent_trace / visited / tool_evidence / need_human / rounds / gap_score`；
+- **防循环**：`rounds < MAX_AGENT_ROUNDS(4)`，且 `visited` 中的 Agent 不再被调度；模型输出非白名单或异常时回退确定性规则路由；
+- **SSE 事件**：`/chat` 在原有 `sources / token / done` 外新增 `agent` 事件（label + detail），前端实时展示「任务调度 → 诊断排查 → 答案校验」轨迹；多智能体路径的最终答案由 `reviewer` 收口后分片补发，避免多个 Agent 的 token 混杂；
+- **降级**：Mock 模式使用确定性规则路由与模板答案，离线可测；`_search_kb` 在 Mock 下关闭阈值过滤。
+
+### 10.2 检索增强与知识缺口闭环
+
+```
+问题 → expand_queries（LLM 多路改写，失败回退规则改写）
+     → 每路 store.search（Qdrant dense+sparse RRF）
+     → merge_hits（按 doc_name#chunk_index 去重 + RRF 融合）
+     → rerank（0.6 * 词项覆盖率 + 0.4 * 归一化融合排名）
+     → score >= RAG_MIN_SCORE 才进入生成；否则不调大模型
+     → 兜底：answer = "知识库中未找到相关内容，建议转人工处理。"，need_human=true
+     → /chat 流结束后异步上报 /api/tools/kb-gap（失败仅告警，不影响回答）
+```
+
+- `kb_gap(id, question, score, user_id, resolved, create_time)`：后台 `GET /api/kb/gaps`（`kb:review`）查看待补充问题，`POST /api/kb/gaps/{id}/resolved`（`kb:manage`）标记已处理；
+- 前端 AI 助手收到 `done.need_human=true` 时展示「转人工建单」入口，打开建单弹窗并预填问题；
+- 设计取舍：没有在线 Cross-Encoder 与评测集，重排采用可解释的轻量启发式；拒答阈值宁可保守（转人工）也不让模型硬答。
+
+### 10.3 工具用户态透传鉴权
+
+```
+前端 JWT → ChatController（取 Authorization Bearer）→ ChatService 请求体 user_token
+       → Agent State.user_token → BackendTools 调 /api/tools/** 带 Authorization: Bearer <用户 JWT>
+       → 后端 JWT 过滤器解析 LoginUser → ToolController 校验：
+           · ticket-status：ticketService.requireVisibleTicket（报单人/处理人/主管/管理员），越权 40300
+           · user-info：本人或管理员/主管，否则 40300
+           · 无用户 JWT 时才回退 X-Internal-Token 系统态（全量权限，仅内部调用）
+```
+
+### 10.4 工单回流审核
+
+- 触发：`TicketService.resolve`（1→2 待验收）事务提交后 `autoDraftKbAfterCommit`；
+- 幂等：同一工单已存在 `source_type=TICKET` 且 `review_status in (0,1)` 的草稿则跳过；
+- 草稿 `status=0 + review_status=0` 双重保证不被检索；`kb:review` 审核通过时调用 Agent `addDocument` 写入 Qdrant 并置为已发布；
+- 同时保留已解决工单写入 `kind=ticket` 向量库（仅用于「相似工单」参考，不参与知识问答生成）。

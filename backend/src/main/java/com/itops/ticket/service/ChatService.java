@@ -125,7 +125,7 @@ public class ChatService {
 
     /** 发送消息前准备：校验归属、落库用户消息、组装历史上下文（同步阶段，失败可返回明确错误码） */
     @Transactional
-    public PreparedChat prepare(Long sessionId, String question, LoginUser operator) {
+    public PreparedChat prepare(Long sessionId, String question, LoginUser operator, String userToken) {
         ChatSession session = requireOwned(operator.getId(), sessionId);
         String text = question.trim();
         // 历史上下文取最近 6 条（在写入本条用户消息之前取）
@@ -149,7 +149,7 @@ public class ChatService {
         userMessage.setFeedback(0);
         userMessage.setCreateTime(LocalDateTime.now());
         messageMapper.insert(userMessage);
-        return new PreparedChat(sessionId, session.getTitle(), text, history);
+        return new PreparedChat(sessionId, session.getTitle(), text, history, userToken);
     }
 
     /**
@@ -166,6 +166,8 @@ public class ChatService {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("question", ctx.question());
             payload.put("history", ctx.history());
+            // 用户 JWT 透传给 Agent：Agent 工具调用时以用户身份请求后端（用户态鉴权）
+            payload.put("user_token", ctx.userToken() == null ? "" : ctx.userToken());
             String body = objectMapper.writeValueAsString(payload);
             HttpRequest request = HttpRequest.newBuilder(URI.create(agentClient.baseUrl() + "/chat"))
                     .timeout(Duration.ofSeconds(120))
@@ -339,7 +341,8 @@ public class ChatService {
         return clean.length() <= max ? clean : clean.substring(0, max) + "…";
     }
 
-    /** 流式回答上下文：会话 id、原标题（判断是否自动命名）、问题、历史消息 */
-    public record PreparedChat(Long sessionId, String sessionTitle, String question, List<Map<String, String>> history) {
+    /** 流式回答上下文：会话 id、原标题（判断是否自动命名）、问题、历史消息、透传给 Agent 的用户 JWT */
+    public record PreparedChat(Long sessionId, String sessionTitle, String question,
+                               List<Map<String, String>> history, String userToken) {
     }
 }

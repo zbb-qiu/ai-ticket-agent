@@ -21,6 +21,7 @@ class Settings:
     qdrant_url: str
     collection: str
     rag_top_k: int
+    rag_min_score: float
     backend_base_url: str
     internal_token: str
     mock_llm: bool
@@ -53,6 +54,8 @@ def load_settings() -> Settings:
         qdrant_url=os.getenv("QDRANT_URL", "http://127.0.0.1:6333").strip(),
         collection=os.getenv("QDRANT_COLLECTION", "knowledge_base").strip(),
         rag_top_k=int(os.getenv("RAG_TOP_K", "4")),
+        # 重排相关度阈值：低于该值的片段不进入生成，用于减少「沾边但不相关」导致的硬答
+        rag_min_score=float(os.getenv("RAG_MIN_SCORE", "0.3")),
         backend_base_url=os.getenv("BACKEND_BASE_URL", "http://127.0.0.1:8080").strip().rstrip("/"),
         internal_token=os.getenv("INTERNAL_TOKEN", "dev-internal-token-change-me").strip(),
         mock_llm=os.getenv("MOCK_LLM", "false").strip().lower() in ("1", "true", "yes"),

@@ -54,6 +54,8 @@ class ClassifyRequest(BaseModel):
 class ChatRequest(BaseModel):
     question: str
     history: list[dict] = []
+    user_token: str = ""      # 当前登录用户 JWT：工具调用时透传给后端做数据权限校验
+    mode: str = "auto"        # auto：按问题复杂度决定是否走多智能体；multi：强制多智能体
 
 
 class KbDocRequest(BaseModel):
@@ -160,23 +162,32 @@ async def chat(req: ChatRequest):
             "question": question,
             "messages": _history_messages(req.history),
             "tool_rounds": 0,
+            "user_token": req.user_token or None,
+            "force_multi": req.mode == "multi",
+            "agent_trace": [],
+            "visited": [],
+            "rounds": 0,
         }
         if settings.use_mock:
             result = await asyncio.to_thread(engine.graph.invoke, inputs)
             sources = result.get("sources") or []
             answer = result.get("answer") or ""
+            need_human = bool(result.get("need_human"))
             yield _sse("sources", {"sources": sources})
             for i in range(0, len(answer), 12):
                 yield _sse("token", {"text": answer[i:i + 12]})
                 await asyncio.sleep(0)
-            yield _sse("done", {"answer": answer, "sources": sources, "mock": True})
+            yield _sse("done", {"answer": answer, "sources": sources, "need_human": need_human, "mock": True})
             return
 
         sources: list[dict] = []
         tokens: list[str] = []
         final_answer = ""
+        need_human = False
+        gap_score = 0.0
+        trace_sent = 0
         try:
-            # messages 模式流式输出 LLM token；updates 模式拿检索来源与最终状态
+            # messages 模式流式输出 LLM token；updates 模式拿检索来源、Agent 轨迹与最终状态
             async for mode, payload in engine.graph.astream(inputs, stream_mode=["messages", "updates"]):
                 if mode == "messages":
                     chunk, meta = payload
@@ -189,23 +200,42 @@ async def chat(req: ChatRequest):
                         yield _sse("token", {"text": text})
                 else:
                     for node, update in payload.items():
-                        if node == "retrieve":
-                            sources = update.get("sources") or []
+                        if node == "retrieve" or (node in ("kb_agent", "diagnostic_agent") and update.get("sources")):
+                            sources = update.get("sources") or sources
                             yield _sse("sources", {"sources": sources})
-                        if node in ("answer", "agent", "fallback") and update.get("answer"):
+                        trace = update.get("agent_trace") or []
+                        for item in trace[trace_sent:]:
+                            yield _sse("agent", {
+                                "agent": item.get("agent"),
+                                "label": item.get("label"),
+                                "detail": item.get("detail", ""),
+                            })
+                        trace_sent = max(trace_sent, len(trace))
+                        if update.get("need_human") is not None:
+                            need_human = bool(update["need_human"])
+                        if update.get("gap_score") is not None:
+                            gap_score = float(update["gap_score"])
+                        if node in ("answer", "agent", "fallback", "reviewer", "kb_agent", "ticket_agent", "diagnostic_agent") \
+                                and update.get("answer"):
                             final_answer = update["answer"]
         except Exception as e:  # 模型/网络异常也要给前端一个明确的结束事件
             yield _sse("error", {"message": f"AI 服务异常: {e}"})
-            yield _sse("done", {"answer": "", "sources": sources, "error": True})
+            yield _sse("done", {"answer": "", "sources": sources, "need_human": False, "error": True})
             return
 
         if not tokens and final_answer:
-            # 模型未产生流式增量时，按片段补发，保证前端渲染逻辑一致
+            # 模型未产生流式增量（或走了多智能体聚合路径）时，按片段补发，保证前端渲染逻辑一致
             for i in range(0, len(final_answer), 12):
                 yield _sse("token", {"text": final_answer[i:i + 12]})
                 await asyncio.sleep(0)
         answer = "".join(tokens) or final_answer
-        yield _sse("done", {"answer": answer, "sources": sources})
+        if need_human:
+            # 知识缺口上报：记录未命中问题，供后台聚类补文档（失败不影响回答返回）
+            try:
+                await asyncio.to_thread(tools.record_kb_gap, question, gap_score, req.user_token or None)
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] 知识缺口上报失败: {e}")
+        yield _sse("done", {"answer": answer, "sources": sources, "need_human": need_human})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

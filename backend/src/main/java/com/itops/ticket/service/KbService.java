@@ -5,8 +5,10 @@ import com.itops.ticket.ai.AgentClient;
 import com.itops.ticket.common.BusinessException;
 import com.itops.ticket.common.ResultCode;
 import com.itops.ticket.entity.KbDocument;
+import com.itops.ticket.entity.KbGap;
 import com.itops.ticket.entity.User;
 import com.itops.ticket.mapper.KbDocumentMapper;
+import com.itops.ticket.mapper.KbGapMapper;
 import com.itops.ticket.mapper.UserMapper;
 import com.itops.ticket.security.LoginUser;
 import lombok.RequiredArgsConstructor;
@@ -36,6 +38,7 @@ public class KbService {
     private static final long MAX_BYTES = 2 * 1024 * 1024;
 
     private final KbDocumentMapper kbDocumentMapper;
+    private final KbGapMapper kbGapMapper;
     private final UserMapper userMapper;
     private final AgentClient agentClient;
     private final AuditService auditService;
@@ -44,6 +47,41 @@ public class KbService {
         List<KbDocument> docs = kbDocumentMapper.selectList(new LambdaQueryWrapper<KbDocument>()
                 .orderByDesc(KbDocument::getUpdateTime).orderByDesc(KbDocument::getId));
         return toVoList(docs);
+    }
+
+    /** 知识缺口列表（v3.3）：AI 检索未命中/低置信度的问题，按时间倒序，供补充文档 */
+    public List<Map<String, Object>> gaps(int limit) {
+        int size = Math.max(1, Math.min(limit, 200));
+        List<KbGap> list = kbGapMapper.selectList(new LambdaQueryWrapper<KbGap>()
+                .eq(KbGap::getResolved, 0)
+                .orderByDesc(KbGap::getCreateTime).orderByDesc(KbGap::getId)
+                .last("LIMIT " + size));
+        Set<Long> userIds = list.stream().map(KbGap::getUserId).filter(java.util.Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> names = userIds.isEmpty() ? Map.of() : userMapper.selectByIds(userIds).stream()
+                .collect(Collectors.toMap(User::getId, u -> StringUtils.hasText(u.getNickname()) ? u.getNickname() : u.getUsername()));
+        return list.stream().map(g -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", g.getId());
+            item.put("question", g.getQuestion());
+            item.put("score", g.getScore());
+            item.put("userId", g.getUserId());
+            item.put("userName", g.getUserId() == null ? null : names.get(g.getUserId()));
+            item.put("createTime", g.getCreateTime());
+            return item;
+        }).toList();
+    }
+
+    /** 标记知识缺口已处理（补完文档后调用） */
+    @Transactional
+    public Map<String, Object> resolveGap(Long id, LoginUser operator) {
+        KbGap gap = kbGapMapper.selectById(id);
+        if (gap == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "知识缺口不存在");
+        }
+        gap.setResolved(1);
+        kbGapMapper.updateById(gap);
+        auditService.record("KB_GAP_RESOLVE", "KB_GAP", String.valueOf(id), "标记知识缺口已处理：" + gap.getQuestion());
+        return Map.of("id", id, "resolved", 1);
     }
 
     /** 待审核草稿列表（v3.1-K）：仅 review_status=0 的文档 */

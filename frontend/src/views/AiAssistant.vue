@@ -77,6 +77,10 @@
             :streaming="!!m.loading"
           />
           <div class="msg-extra" :class="m.role">
+            <!-- 多智能体调度轨迹（仅流式过程中的当前消息展示） -->
+            <div v-if="m.trace && m.trace.length" class="msg-trace">
+              <a-tag v-for="(t, i) in m.trace" :key="i" color="geekblue">{{ t }}</a-tag>
+            </div>
             <!-- 引用来源 -->
             <div v-if="m.sources && m.sources.length" class="msg-sources">
               <div class="sources-title"><FileTextOutlined /> 引用来源（{{ m.sources.length }}）</div>
@@ -112,6 +116,14 @@
 
       <!-- 输入区 -->
       <div class="ai-input">
+        <!-- 未命中兜底：不硬答，给出转人工建单入口（问题已记录到知识缺口，便于后台补文档） -->
+        <div v-if="humanQuestion" class="need-human-tip">
+          <span>知识库中未找到可靠依据，该问题已记录，建议转人工处理。</span>
+          <a-space :size="8">
+            <a-button size="small" type="primary" @click="createOpen = true">转人工建单</a-button>
+            <a-button size="small" @click="humanQuestion = ''">忽略</a-button>
+          </a-space>
+        </div>
         <Sender
           v-model:value="input"
           :loading="sending"
@@ -124,6 +136,13 @@
         </div>
       </div>
     </div>
+
+    <!-- 转人工建单：预填用户问题 -->
+    <TicketCreateModal
+      v-model:open="createOpen"
+      :preset="humanPreset"
+      @created="onTicketCreated"
+    />
   </div>
 </template>
 
@@ -145,6 +164,7 @@ import {
 } from '@ant-design/icons-vue'
 import { chatApi, getToken } from '@/api'
 import { formatTime } from '@/utils/format'
+import TicketCreateModal from '@/components/TicketCreateModal.vue'
 
 const PROMPTS = [
   'VPN 连接成功但无法访问内网系统，怎么排查？',
@@ -163,7 +183,19 @@ const scrollRef = ref<HTMLElement | null>(null)
 let abortCtrl: AbortController | null = null
 
 // 流式输出中的临时 assistant 消息（落库后由接口数据替换）
-const live = ref<{ content: string; sources: any[]; loading: boolean } | null>(null)
+const live = ref<{ content: string; sources: any[]; loading: boolean; trace: string[]; needHuman: boolean } | null>(null)
+// 转人工建单：未命中时记录问题，弹窗预填标题与描述
+const humanQuestion = ref('')
+const createOpen = ref(false)
+const humanPreset = computed(() => ({
+  title: humanQuestion.value ? humanQuestion.value.slice(0, 40) : '',
+  description: humanQuestion.value,
+}))
+
+function onTicketCreated() {
+  message.success('工单已提交，可在工单中心查看处理进展')
+  humanQuestion.value = ''
+}
 
 const activeSession = computed(() => sessions.value.find((s) => s.id === activeId.value) || null)
 
@@ -177,6 +209,7 @@ const displayMessages = computed(() => {
     feedback: m.feedback,
     latencyMs: m.latencyMs,
     loading: false,
+    trace: [] as string[],
   }))
   if (live.value) {
     list.push({
@@ -188,6 +221,7 @@ const displayMessages = computed(() => {
       feedback: 0,
       latencyMs: null as any,
       loading: live.value.loading,
+      trace: live.value.trace,
     })
   }
   return list
@@ -345,7 +379,8 @@ async function send(text?: string) {
       sources: [],
       feedback: 0,
     })
-    live.value = { content: '', sources: [], loading: true }
+    live.value = { content: '', sources: [], loading: true, trace: [], needHuman: false }
+    humanQuestion.value = ''
     scrollToBottom()
 
     await streamAsk(activeId.value as number, question, (event, data) => {
@@ -358,6 +393,15 @@ async function send(text?: string) {
           // 忽略无法解析的片段
         }
         scrollToBottom()
+      } else if (event === 'agent') {
+        // 多智能体调度轨迹：显示「任务调度 / 知识库检索 / 诊断排查 / 答案校验」等过程
+        try {
+          const j = JSON.parse(data)
+          const text = j.detail ? `${j.label || j.agent}：${j.detail}` : j.label || j.agent
+          if (text) live.value.trace.push(text)
+        } catch (e) {
+          // 忽略
+        }
       } else if (event === 'sources') {
         try {
           const j = JSON.parse(data)
@@ -370,6 +414,10 @@ async function send(text?: string) {
           const j = JSON.parse(data)
           if (!live.value.content && j.answer) live.value.content = j.answer
           if (j.sources && j.sources.length) live.value.sources = j.sources
+          if (j.need_human) {
+            live.value.needHuman = true
+            humanQuestion.value = question
+          }
         } catch (e) {
           // 忽略
         }
@@ -498,6 +546,28 @@ onMounted(loadSessions)
 </script>
 
 <style scoped>
+.msg-trace {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.need-human-tip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fff7e6;
+  border: 1px solid #ffd591;
+  color: #ad6800;
+  font-size: 13px;
+}
+
 .ai-page {
   display: flex;
   height: calc(100vh - 56px);

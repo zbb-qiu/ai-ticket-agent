@@ -87,7 +87,8 @@ import { catalogApi, deptApi, ticketApi } from '@/api'
 import { PRIORITY_OPTIONS } from '@/utils/format'
 import DynamicFormFields from '@/components/DynamicFormFields.vue'
 
-const props = defineProps<{ open: boolean }>()
+// preset 用于「AI 未命中 → 转人工建单」场景，把用户问题预填到标题与描述
+const props = defineProps<{ open: boolean; preset?: { title?: string; description?: string } }>()
 const emit = defineEmits<{
   (e: 'update:open', value: boolean): void
   (e: 'created', ticket: any): void
@@ -121,7 +122,12 @@ watch(
   () => props.open,
   async (val) => {
     if (!val) return
-    mode.value = 'free'
+    // 每次打开先重置，避免上次未提交的输入残留；再按需回填预设内容
+    resetAll()
+    if (props.preset) {
+      form.title = props.preset.title || ''
+      form.description = props.preset.description || ''
+    }
     try {
       const [list, catalogList]: any = await Promise.all([deptApi.list(), catalogApi.list()])
       depts.value = (list || []).filter((d: any) => d.enabled === 1)

@@ -45,6 +45,16 @@
 | 接口限流 | `@RateLimit` 注解 + AOP 切面：Redis ZSET 滑动窗口（Lua 脚本原子执行，按 IP / 用户 / 全局维度），登录 30 次/分、注册 10 次/时、建单 30 次/分、AI 对话 20 次/分、Webhook 120 次/分；超限返回 42900；Redis 异常或关闭时降级本地固定窗口限流 |
 | CSAT 与 CSV 导出 | `GET /api/stats/csat` 返回平均分、好评率、5 档分布与按处理组/工程师分组；`GET /api/stats/export/tickets` 导出 UTF-8 BOM CSV（最多 5000 行，超出 40000） |
 
+### 1.4 AI 协同与知识闭环（v3.3）
+
+| 能力 | 说明 |
+|---|---|
+| 多智能体协同 | LangGraph 双路径：简单问题保持单 Agent + 工具调用；诊断/方案类或长问题进入 Supervisor（结构化 JSON 路由，最多 4 轮、已访问 Agent 不重复），调度 `kb_agent`（知识库）/`ticket_agent`（工单/用户工具）/`diagnostic_agent`（知识库 + 相似工单排查），最后经 `reviewer` 校验：无答案或既无知识来源又无工具证据时强制降级转人工；SSE 新增 `agent` 事件展示调度轨迹 |
+| 检索增强与拒答 | 查询改写（LLM 多路改写，失败回退规则改写）→ 多路召回 RRF 融合 → 轻量重排（0.6 词项覆盖率 + 0.4 归一化排名）→ 相关度阈值（`RAG_MIN_SCORE`，默认 0.3）过滤噪声；无命中不调用大模型，直接返回兜底话术 |
+| 知识缺口闭环 | 未命中/低置信度问题由 Agent 上报 `kb_gap` 表；`GET /api/kb/gaps` 后台列表（`kb:review`）、`POST /api/kb/gaps/{id}/resolved` 标记已处理；前端 AI 助手在兜底时给出「转人工建单」入口（预填问题），知识库页展示知识缺口 |
+| 工具用户态鉴权 | Agent 调后端工具透传当前登录用户 JWT（`user_token`），后端 `/api/tools/**` 按用户角色与数据范围校验（员工只能查自己可见工单/本人信息，越权 40300）；无用户 JWT 时才回退 `X-Internal-Token` 系统态，避免 Agent 持万能 token 越权 |
+| 工单回流审核 | 工单提交解决（1→2）后事务提交自动生成待审核知识草稿（`source_type=TICKET`、`review_status=0`，幂等去重）；审核通过（`kb:review`）才写入向量库进入知识问答，未审核经验不污染知识库 |
+
 ---
 
 ## 二、技术栈
@@ -242,8 +252,8 @@ Redis 分布式锁（Redisson）预占 → 写 `grab:pending` → RocketMQ 异�
 
 | 项 | 命令 | 结果 |
 |---|---|---|
-| 后端单测（权限矩阵 / 全流程 / 生命周期与 SLA / **V3BusinessFlowTest 11 例**） | `cd backend && mvn test` | 4 个测试类全部通过（`Stage1FlowTest` / `PermissionMatrixTest` / `TicketLifecycleTest` / `V3BusinessFlowTest`） |
-| Agent 离线单测（切分 / 分词 / BM25） | `cd agent && pytest -q tests` | 5 passed |
+| 后端单测（权限矩阵 / 全流程 / 生命周期与 SLA / 工具鉴权 / **V3BusinessFlowTest 11 例**） | `cd backend && mvn test` | 5 个测试类 15 例全部通过（`Stage1FlowTest` / `PermissionMatrixTest` / `TicketLifecycleTest` / `ToolAuthTest` / `V3BusinessFlowTest`） |
+| Agent 离线单测（切分 / 分词 / BM25 / 检索增强 / 多智能体调度 / 工具透传） | `cd agent && pytest -q tests` | 16 passed |
 | 前端生产构建 | `cd frontend && npm run build` | 通过 |
 | v2 全链路验收（57 项） | `python scripts/verify_v2.py` | 57 PASS / 0 FAIL |
 | **v3 全链路验收（53 项）** | `python scripts/verify_v3.py` | **53 PASS / 0 FAIL** |
@@ -326,7 +336,7 @@ v3.0 / v3.1 新页面：
 - [`docs/开发偏差与决策记录.md`](docs/开发偏差与决策记录.md)：开发过程中的偏差、取舍与已知限制（含 v3 决策节）
 - [`docs/design/04_简历话术与面试准备.md`](docs/design/04_简历话术与面试准备.md)：v3 简历描述、自我介绍与高频追问
 - [`docs/项目报告.md`](docs/项目报告.md)：**项目报告**——v3.2 增强总览、逐项实现方案、改动清单、验证数据与面试价值
-- [`docs/面试准备手册.md`](docs/面试准备手册.md)：**面试准备**——项目导读路线、简历写法（可复制）、够不够找实习评估、17 组面试官问答、7 天冲刺计划与面试检查清单
+- [`docs/面试准备手册.md`](docs/面试准备手册.md)：**面试准备**——项目导读路线、简历写法（可复制）、够不够找实习评估、20 组面试官问答（含 v3.3 多智能体/知识面/工具鉴权）、7 天冲刺计划与面试检查清单
 
 ---
 
@@ -334,7 +344,8 @@ v3.0 / v3.1 新页面：
 
 - **AI 依赖外部 Key**：未配置 `DEEPSEEK_API_KEY` 时 Agent 以 Mock 模式运行（分类/建议/摘要为规则模板），配置后切换真实模型；Embedding 维度需与 Qdrant collection 一致（默认 1024）。
 - **Webhook 鉴权**：推荐 HMAC-SHA256 签名模式（`WEBHOOK_SECRET`），无签名头时回退共享 Token（`WEBHOOK_TOKEN`）；默认值为开发用占位串，部署时务必覆盖；未实现 IP 白名单与失败重试队列。`WEBHOOK_AUTO_CLOSE` 默认 `true`（resolved 自动关单），设为 `false` 时仅追加恢复评论。
-- **旧数据卷升级**：v1/v2/v3 存量库需手动执行 `deploy/migration_v3.sql`、`deploy/migration_v4.sql`、`deploy/migration_v5.sql`（幂等），否则缺少 v3 表/新列、审批超时与目录审批字段。
+- **旧数据卷升级**：v1/v2/v3 存量库需手动执行 `deploy/migration_v3.sql`、`deploy/migration_v4.sql`、`deploy/migration_v5.sql`、`deploy/migration_v6.sql`（幂等），否则缺少 v3 表/新列、审批超时、目录审批与知识缺口表。
+- **AI 检索与多智能体**：`RAG_MIN_SCORE`（默认 0.3）控制重排相关度阈值，调高更保守（更容易转人工），调低更宽松；Mock 模式关闭阈值过滤便于离线演示。多智能体仅在诊断/方案类或长问题触发，简单问答仍走单 Agent 以控制成本；工具调用透传用户 JWT，无用户身份时回退内部 token（仅系统调用）。
 - **单机演示环境**：RocketMQ 单 Master、MySQL 单实例、后端单实例；生产化需补集群、限流降级、密钥托管与 HTTPS。
 - **CSAT 聚合在应用层**：为兼容 H2 测试库，满意度分组统计在 Java 侧聚合，数据量增大后应下推 SQL。
 - **SSE 连接断开日志**：浏览器关闭页面时后端可能打印 `AsyncRequestNotUsableException` 等连接关闭噪音，不影响业务。
